@@ -14,14 +14,14 @@ from rasterio.transform import from_origin
 warnings.filterwarnings("ignore", category=UserWarning)
 Image.MAX_IMAGE_PIXELS = None  # Disable decompression protection
 
-ZIP_FOLDER = "/mnt/Gabriel/Ortofoto/"  #"" or None for raster mode.
+ZIP_FOLDER = "/mnt/Gabriel/Ortofoto/"  #"" or None for single raster
 RASTER_FILE = "/mnt/Gabriel/Ortofoto/merged.tiff"
 SAVE_AS_PNG = True
-GLOBAL_PATCH_LIMIT = 3000
+GLOBAL_PATCH_LIMIT = 6000
 
-SHAPE_FILE = "./SPT_2023/F_A_SPT_2023.shp"
+SHAPE_FILE = f"{ZIP_FOLDER}/SPT_2023/F_A_SPT_2023.shp"
 GEOJSON_FILE = f"{SHAPE_FILE.removesuffix('.shp')}.geojson"
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SmrkZtepilyOnly128"
+OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/JedlessPatches128"
 
 PATCH_SIZE = 128
 OVERLAP_FACTOR = 0.5
@@ -29,12 +29,9 @@ EXCLUDE_NODATA_PATCHES = True
 EXCLUDE_ALL_POLYGONS = False
 NODATA = 0
 
-PROPERTY_FILTER = [("SPT", "==", "C1")]
-
-
-def create_geojson(shape_file, geojson_file):
-    if not os.path.exists(geojson_file):
-        gpd.read_file(shape_file).to_file(geojson_file, driver='GeoJSON')
+# rerun
+# use not like string comparison for fields, e.g. ("SPT", "not like", "C2") includes all polygons not containing "C2" in SPT
+PROPERTY_FILTER = [("SPT", "not like", "2"),]
 
 def try_convert(value):
     for cast in (int, float):
@@ -45,7 +42,7 @@ def try_convert(value):
     return value
 
 def filter_polygons(gdf, filters):
-    # Filters DataFrame using PROPERTY_FILTER.
+    # Filters DataFrame using PROPERTY_FILTER
     df = gdf.copy()
     if EXCLUDE_ALL_POLYGONS:
         return df
@@ -96,7 +93,7 @@ def get_patch_coords(img_h, img_w, patch_size, overlap):
         for c in range(0, img_w - patch_size + 1, stride):
             yield r, c
 
-def save_patch_file(patch, poly_props, poly_idx, row, col, out_dir, raster, affine):
+def save_patch_file(patch, poly_idx, row, col, out_dir, raster, affine):
     ext = "png" if SAVE_AS_PNG else "tif"
     fname = f"patch_{poly_idx}_{row}_{col}.{ext}"
     fpath = os.path.join(out_dir, fname)
@@ -113,14 +110,13 @@ def save_patch_file(patch, poly_props, poly_idx, row, col, out_dir, raster, affi
             dst.write(patch)
     return 1
 
-def generate_patches_from_array(img_array, affine, polygon_geom, out_dir, poly_props, poly_idx, band_mins, band_maxs, nodata, limit, preview=False):
+def generate_patches_from_array(img_array, affine, polygon_geom, out_dir, poly_props, poly_idx, band_mins, band_maxs, limit, preview=False):
     # img_array: shape (bands, height, width)
     patches_created = 0
     img_h, img_w = img_array.shape[1:3]
     mask_img = rasterio.features.geometry_mask([polygon_geom], out_shape=(img_h, img_w), transform=affine, invert=True)
     stride = max(1, int(PATCH_SIZE * (1 - OVERLAP_FACTOR)))
     total_candidates = (((img_h - PATCH_SIZE) // stride) + 1) * (((img_w - PATCH_SIZE) // stride) + 1)
-    tqdm.write(f"Poly {poly_idx}: image {img_h}x{img_w}, candidates: {total_candidates}")
     for r, c in tqdm(get_patch_coords(img_h, img_w, PATCH_SIZE, OVERLAP_FACTOR), total=total_candidates, desc=f"Poly {poly_idx}", leave=False):
         if patches_created >= limit:
             break
@@ -187,7 +183,7 @@ def process_zip_mode(target_crs, polys):
             continue
         for zinfo in relevant_zips:
             img_arr = load_jpeg_from_zip(zinfo)
-            affine = get_affine_from_world(zinfo['world_params'], img_arr.shape[1], img_arr.shape[0])
+            affine = get_affine_from_world(zinfo['world_params']) #, img_arr.shape[1], img_arr.shape[0]
             standardized_img = np.transpose(img_arr, (2, 0, 1))
             remaining = GLOBAL_PATCH_LIMIT - total
             patches = generate_patches_from_array(standardized_img, affine, poly_geom, OUTPUT_DIR, poly.to_dict(), poly_idx, band_mins, band_maxs, nodata=None, limit=remaining)
@@ -218,19 +214,11 @@ def extract_zip_info(zip_path, target_crs):
         bbox = gpd.GeoSeries([bbox], crs=target_crs).iloc[0]
         return {'zip_path': zip_path, 'jpeg_file': jpeg_file, 'world_params': (p_x, p_y, c_x, c_y), 'bbox': bbox}
 
-def get_affine_from_world(world_params, img_w, img_h):
+def get_affine_from_world(world_params):
     p_x, p_y, c_x, c_y = world_params
     west = c_x - p_x / 2
     north = c_y - p_y / 2
     return from_origin(west, north, p_x, -p_y)
-
-def compute_image_bbox(world_params, img_w, img_h):
-    p_x, p_y, c_x, c_y = world_params
-    west = c_x - p_x / 2
-    north = c_y - p_y / 2
-    east = west + p_x * img_w
-    south = north + p_y * img_h
-    return box(west, south, east, north)
 
 def load_jpeg_from_zip(zip_info):
     with zipfile.ZipFile(zip_info['zip_path'], 'r') as zf:
@@ -240,9 +228,13 @@ def load_jpeg_from_zip(zip_info):
 
 def main():
     try:
-        create_geojson(SHAPE_FILE, GEOJSON_FILE)
+        if not os.path.exists(GEOJSON_FILE):
+            print(f"Converting {SHAPE_FILE} to GeoJSON...")
+            gpd.read_file(SHAPE_FILE).to_file(GEOJSON_FILE, driver='GeoJSON')
+        print(f"Loading {GEOJSON_FILE}...")
         gdf = gpd.read_file(GEOJSON_FILE)
         target_crs = gdf.crs
+        print(f"Processing {len(gdf)} polygons...")
         filtered_polys = filter_polygons(gdf, PROPERTY_FILTER)
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         if ZIP_FOLDER:
