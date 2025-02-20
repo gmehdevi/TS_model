@@ -1,4 +1,4 @@
-# Tree Classification Project in PyTorch Using the UHUL Dataset
+# Tree Classification Project
 
 ## Overview
 
@@ -20,7 +20,7 @@ The UHUL dataset contains images for several tree species groups:
 8. **Olše (lepkavá, šedá, zelená)**
 9. **Vrba bílá, Vrba křehká, Topol bílý, Topol černý, Osika, Topoly šlechtěné, and other topoly**
 
-## Classification Tasks & Models
+## Classification Tasks
 
 ### Multi-class Classification
 
