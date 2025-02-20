@@ -15,26 +15,12 @@ from mnv2 import build_MNv2, build_MNv3
 from ENetB0 import build_ENetB0
 from ResNet50 import build_ResNet50
 
+from train import build_model, load_model
 DEFAULT_DATA_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/BinaryBorovice"
 DEFAULT_MODEL_PATH = "../MNV2BBorovice.pth"
 DEFAULT_IMAGE_SIZE = 128
 DEFAULT_BATCH_SIZE = 32
 
-def build_model(model_type, input_shape, num_classes, fine_tune=False, variable_input=False, variant=None, **kwargs):
-    if model_type == "CAS-ViT":
-        variant = variant or "CAS-ViT-M"
-        return build_cas_vit(input_shape, num_classes, variant=variant)
-    elif model_type == "MNv2":
-        return build_MNv2(num_classes, input_shape=input_shape[1:], variable_input=variable_input,
-                          fine_tune=fine_tune, **kwargs)
-    elif model_type == "EfficientNetB0":
-        return build_ENetB0(num_classes, fine_tune=fine_tune, **kwargs)
-    elif model_type == "ResNet50":
-        return build_ResNet50(num_classes, fine_tune=fine_tune, **kwargs)
-    elif model_type == "MobileNetV3":
-        return build_MNv2(num_classes, fine_tune=fine_tune, **kwargs)
-    else:
-        raise ValueError(f"Unknown model_type: {model_type}")
 
 def load_model(model_path, device):
     checkpoint = torch.load(model_path, map_location=device)

@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 import torchvision.models as models
+from torchvision.models import MobileNet_V2_Weights
 
 def build_MNv2(num_classes, input_shape=None, variable_input=False, fine_tune=False):
     """
@@ -11,7 +12,7 @@ def build_MNv2(num_classes, input_shape=None, variable_input=False, fine_tune=Fa
     :param fine_tune: if False, freezes the base network
     :return: MobileNetV2 model (nn.Module)
     """
-    model = models.mobilenet_v2(weights=True)
+    model = models.mobilenet_v2(weights=MobileNet_V2_Weights.IMAGENET1K_V1)
     if not fine_tune:
         for param in model.parameters():
             param.requires_grad = False
@@ -51,11 +52,7 @@ def build_MNv3(num_classes, mode="large", fine_tune=False, dropout_rate=0.2, pre
     if not fine_tune:
         for param in model.parameters():
             param.requires_grad = False
-    # Replace classifier with a custom one.
-    # For MobileNetV3-Large, the default classifier is:
-    #   nn.Sequential(nn.Linear(in_features, 1280), nn.Hardswish(), nn.Dropout(0.2), nn.Linear(1280, num_classes))
-    # Here, we rebuild a similar classifier.
-    in_features = model.classifier[0].in_features  # The input features to the first linear layer.
+    in_features = model.classifier[0].in_features 
     model.classifier = nn.Sequential(
         nn.Linear(in_features, 1280),
         nn.Hardswish(),

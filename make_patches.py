@@ -26,15 +26,14 @@ PATCH_LIMIT = 6000
 
 SHAPE_FILE = f"{ZIP_FOLDER}/SPT_2023/F_A_SPT_2023.shp"
 GEOJSON_FILE = f"{SHAPE_FILE.removesuffix('.shp')}.geojson"
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/OlseOnly128"
+OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/NineLess128"
 
 PATCH_SIZE = 128
 OVERLAP_FACTOR = 0.5
 EXCLUDE_NODATA_PATCHES = True
 NODATA = 0
 
-PROPERTY_FILTER = [("SPT", "like", "C8")]
-
+PROPERTY_FILTER = [("SPT", "not like", "9")]
 
 # 0 Souše
 

@@ -15,27 +15,32 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torchvision import datasets, transforms
-
 from sklearn.metrics import confusion_matrix, classification_report, precision_score
 
-# Import model-building functions (assumed to be in separate modules or defined inline)
+# Import model-building functions.
 from cas_vit import build_cas_vit
 from mnv2 import build_MNv2, build_MNv3
 from ENetB0 import build_ENetB0
 from ResNet50 import build_ResNet50
 
-# Global sample limit
-SAMPLE_LIMIT = 6000
+# Global sample limit.
+SAMPLE_LIMIT = 3000
 
 def setup_logging(log_level):
+    logger = logging.getLogger()
+    if logger.hasHandlers():
+        logger.handlers.clear()  # Remove any existing handlers.
     numeric_level = getattr(logging, log_level.upper(), logging.INFO)
     logging.basicConfig(
-        level=numeric_level, format="%(asctime)s - %(levelname)s - %(message)s"
+        level=numeric_level,
+        format="%(asctime)s - %(levelname)s - %(message)s"
     )
+    logging.info("Logging initialized at level: %s", log_level.upper())
 
 def load_config(config_path):
     config = configparser.ConfigParser()
     config.read(config_path)
+    logging.info("Loaded config file: %s", config_path)
     return config
 
 def split_dataset(source_dir, train_dir, val_dir, test_dir=None, train_ratio=0.7,
@@ -45,6 +50,7 @@ def split_dataset(source_dir, train_dir, val_dir, test_dir=None, train_ratio=0.7
     else:
         logging.info("Splitting dataset into train and validation sets...")
     classes = [d for d in os.listdir(source_dir) if os.path.isdir(os.path.join(source_dir, d))]
+    logging.info("Found %d classes in dataset.", len(classes))
     for cls in classes:
         cls_path = os.path.join(source_dir, cls)
         images = [f for f in os.listdir(cls_path) if f.split(".")[-1].lower() in image_formats]
@@ -73,15 +79,24 @@ def split_dataset(source_dir, train_dir, val_dir, test_dir=None, train_ratio=0.7
             split_cls_path = os.path.join(split, cls)
             os.makedirs(split_cls_path, exist_ok=True)
             for img in split_images:
-                shutil.copy(os.path.join(cls_path, img), split_cls_path)
+                try:
+                    shutil.copy(os.path.join(cls_path, img), split_cls_path)
+                except Exception as e:
+                    logging.warning("Failed to copy image %s: %s", img, str(e))
+                    split_images.remove(img)
+                
+    logging.info("Dataset split completed.")
 
 def get_model_summary(model):
     total_params = sum(p.numel() for p in model.parameters())
     trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    num_layers = sum(1 for _ in model.modules()) - 1  # Exclude the top-level module
-    return (f"Model Summary: {num_layers} layers, "
-            f"Total params: {total_params:,}, "
-            f"Trainable params: {trainable_params:,}")
+    num_layers = sum(1 for _ in model.modules()) - 1  # Exclude top-level module.
+    summary_str = (
+        f"Model Summary: {num_layers} layers, "
+        f"Total params: {total_params:,}, "
+        f"Trainable params: {trainable_params:,}"
+    )
+    return summary_str
 
 def build_model(model_type, input_shape, num_classes, fine_tune=False,
                 variable_input=False, variant=None, **kwargs):
@@ -89,8 +104,7 @@ def build_model(model_type, input_shape, num_classes, fine_tune=False,
     Selects and builds a model based on model_type.
     Additional keyword arguments (e.g. dropout_rate, width_mult) are passed to the builder.
     """
-
-
+    logging.info("Building model of type: %s", model_type)
     if model_type == "CAS-ViT":
         variant = variant or "CAS-ViT-M"
         return build_cas_vit(input_shape, num_classes, variant=variant)
@@ -153,7 +167,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     # Loss plot
     plt.figure(figsize=(10,8))
     plt.plot(epochs, train_losses, label="Train Loss")
-    plt.plot(epochs, val_losses, label="Val Loss")
+    plt.plot(epochs, val_losses, label="Validation Loss")
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
     plt.legend()
@@ -162,7 +176,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     # Accuracy plot
     plt.figure(figsize=(10,8))
     plt.plot(epochs, train_accs, label="Train Accuracy")
-    plt.plot(epochs, val_accs, label="Val Accuracy")
+    plt.plot(epochs, val_accs, label="Validation Accuracy")
     plt.xlabel("Epoch")
     plt.ylabel("Accuracy")
     plt.legend()
@@ -171,7 +185,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     # Precision plot
     plt.figure(figsize=(10,8))
     plt.plot(epochs, train_precs, label="Train Precision")
-    plt.plot(epochs, val_precs, label="Val Precision")
+    plt.plot(epochs, val_precs, label="Validation Precision")
     plt.xlabel("Epoch")
     plt.ylabel("Precision")
     plt.legend()
@@ -186,7 +200,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     plt.title("Confusion Matrix")
     plt.savefig(os.path.join(base_folder, "confusion_matrix.png"))
     plt.close()
-    # Save metrics
+    # Save metrics to file.
     with open(os.path.join(base_folder, "metrics.txt"), "w") as f:
         f.write("Epoch,Train Loss,Val Loss,Train Accuracy,Val Accuracy,Train Precision,Val Precision\n")
         for i in range(len(epochs)):
@@ -196,6 +210,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
         f.write(str(conf_matrix))
         f.write("\n\nClassification Report:\n")
         f.write(class_report)
+    logging.info("Metrics and plots saved to folder: %s", base_folder)
 
 def main():
     parser = argparse.ArgumentParser(description="Train Tree Species Classifier.")
@@ -235,10 +250,8 @@ def main():
     model_type = config["DEFAULT"].get("model_type", "CAS-ViT")
     early_stopping = config["TRAINING"].getboolean("use_early_stopping", False)
     early_stopping_patience = int(config["TRAINING"].get("early_stopping_patience", 5))
-    # Additional model options can be provided via config:
     dropout_rate = float(config["DEFAULT"].get("dropout_rate", 0.2))
     width_mult = float(config["DEFAULT"].get("width_mult", 1.0))
-    # List of accepted image formats
     image_formats = config["FORMATS"].get("image_formats", "png,jpg,jpeg,tif,tiff").split(",")
 
     logging.info("Preparing dataset splits...")
@@ -249,7 +262,7 @@ def main():
         split_dataset(data_dir, train_dir, val_dir, test_dir, train_ratio, val_ratio, test_ratio, image_formats)
 
     logging.info("Defining data transforms...")
-    from torchvision import transforms  # Imported here to avoid circular import issues
+    from torchvision import transforms  # Import here to avoid circular issues
     train_transforms = transforms.Compose([
         transforms.Resize((image_size, image_size)),
         transforms.RandomHorizontalFlip() if augment else transforms.Lambda(lambda x: x),
@@ -267,12 +280,12 @@ def main():
     train_loader = torch.utils.data.DataLoader(train_dataset, batch_size=batch_size, shuffle=shuffle_data)
     val_loader = torch.utils.data.DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
     class_names = train_dataset.classes
-    logging.info(f"Classes found: {class_names}")
+    logging.info("Classes found: %s", class_names)
 
     if args.load is None:
         num_classes = len(class_names)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    logging.info(f"Using device: {device}")
+    logging.info("Using device: %s", device)
 
     input_shape = (3, image_size, image_size)
     variant = None
@@ -283,7 +296,7 @@ def main():
 
     # Build or load model.
     if args.load is not None:
-        logging.info(f"Resuming training from checkpoint: {args.load}")
+        logging.info("Resuming training from checkpoint: %s", args.load)
         checkpoint = torch.load(args.load, map_location=device)
         model_type = checkpoint.get("model_type", model_type)
         num_classes = checkpoint.get("num_classes", len(class_names))
@@ -294,8 +307,7 @@ def main():
             model = build_cas_vit(input_shape, num_classes, variant=variant)
         else:
             model = build_model(model_type, input_shape, num_classes, fine_tune=fine_tune,
-                                variable_input=variable_input, variant=variant,
-                                dropout_rate=dropout_rate, width_mult=width_mult)
+                                variable_input=variable_input, variant=variant)
         new_state_dict = OrderedDict()
         for k, v in checkpoint["state_dict"].items():
             name = k.replace("module.", "")
@@ -305,8 +317,7 @@ def main():
         logging.info("Building model from scratch...")
         num_classes = len(class_names)
         model = build_model(model_type, input_shape, num_classes, fine_tune=fine_tune,
-                            variable_input=variable_input, variant=variant,
-                            dropout_rate=dropout_rate, width_mult=width_mult)
+                            variable_input=variable_input, variant=variant)
     model.to(device)
     logging.info(get_model_summary(model))
 
@@ -320,9 +331,9 @@ def main():
     train_accuracies, val_accuracies = [], []
     train_precisions, val_precisions = [], []
 
-    logging.info("Starting training.")
+    logging.info("Starting training loop for %d epochs...", epochs)
+    
     for epoch in range(epochs):
-        logging.info(f"Epoch {epoch+1}/{epochs}")
         train_loss, train_acc, train_prec, _, _ = train_one_epoch(model, train_loader, criterion, optimizer, device)
         val_loss, val_acc, val_prec, val_preds, val_targets = validate(model, val_loader, criterion, device)
 
@@ -334,9 +345,9 @@ def main():
         val_precisions.append(val_prec)
 
         logging.info(
-            f"Epoch {epoch+1}/{epochs} - "
-            f"Train loss: {train_loss:.4f}, Train acc: {train_acc:.4f}, Train prec: {train_prec:.4f} | "
-            f"Val loss: {val_loss:.4f}, Val acc: {val_acc:.4f}, Val prec: {val_prec:.4f}"
+            "Epoch %d/%d - Train Loss: %.4f, Train Acc: %.4f, Train Prec: %.4f | "
+            "Val Loss: %.4f, Val Acc: %.4f, Val Prec: %.4f",
+            epoch+1, epochs, train_loss, train_acc, train_prec, val_loss, val_acc, val_prec
         )
 
         checkpoint = {
@@ -355,7 +366,7 @@ def main():
             else:
                 patience_counter += 1
                 if patience_counter >= early_stopping_patience:
-                    logging.info("Early stopping triggered.")
+                    logging.info("Early stopping triggered after %d epochs without improvement.", patience_counter)
                     break
         else:
             torch.save(checkpoint, model_output)
