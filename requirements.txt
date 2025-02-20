@@ -1,0 +1,15 @@
+rasterio
+geopandas
+numpy
+shapely
+Pillow
+matplotlib
+tqdm
+tensorflow==2.15.0
+scikit-learn
+seaborn
+torch>=1.7.0
+torchvision>=0.8.0
+torchinfo
+pyproj
+proj

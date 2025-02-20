@@ -24,16 +24,17 @@ RASTER_FILE = None
 SAVE_AS_PNG = True
 PATCH_LIMIT = 6000
 
-SHAPE_FILE = f"{ZIP_FOLDER}/SPT_2023/F_A_SPT_2023.shp"  # Now uses Shapefile by default.
+SHAPE_FILE = f"{ZIP_FOLDER}/SPT_2023/F_A_SPT_2023.shp"
 GEOJSON_FILE = f"{SHAPE_FILE.removesuffix('.shp')}.geojson"
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/VariousDub128"
+OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/OlseOnly128"
 
 PATCH_SIZE = 128
 OVERLAP_FACTOR = 0.5
 EXCLUDE_NODATA_PATCHES = True
 NODATA = 0
 
-PROPERTY_FILTER = [("SPT", "like", "C5")]
+PROPERTY_FILTER = [("SPT", "like", "C8")]
+
 
 # 0 Souše
 
@@ -65,7 +66,6 @@ PROPERTY_FILTER = [("SPT", "like", "C5")]
 # 9e kaštanovník jedlý, jírovec maďal, platan javorolistý, javor jasanolistý, jasan americký, javory ostatní, pajasan žláznatý
 # 9x habr obecný, javor babyka, bříza bradavičnatá, bříza pýřitá, jíva, střemcha pozdní, jeřáb ptačí, břek, muk, hrušeň, jabloň, ostatní listnaté tvrdé, ostatní listnaté měkké, keře
 
-
 def try_convert(value):
     for cast in (int, float):
         try:
@@ -73,7 +73,6 @@ def try_convert(value):
         except (ValueError, TypeError):
             continue
     return value
-
 
 def filter_polygons(gdf, filters):
     df = gdf.copy()
@@ -103,7 +102,6 @@ def filter_polygons(gdf, filters):
             df.drop(columns=[f"{field}_num"], inplace=True)
     return df
 
-
 def compute_bands(src):
     mins, maxs = [], []
     for band in src.indexes:
@@ -115,7 +113,6 @@ def compute_bands(src):
         maxs.append(arr.max())
     return mins, maxs
 
-
 def normalize_patch(patch, band_mins, band_maxs):
     band_mins = np.array(band_mins)[:, None, None]
     band_maxs = np.array(band_maxs)[:, None, None]
@@ -124,15 +121,13 @@ def normalize_patch(patch, band_mins, band_maxs):
     norm = ((patch - band_mins) / diff * 255).clip(0, 255).astype(np.uint8)
     return norm
 
-
 def make_patch_coords(img_h, img_w, patch_size, overlap):
     stride = max(1, int(patch_size * (1 - overlap)))
     for r in range(0, img_h - patch_size + 1, stride):
         for c in range(0, img_w - patch_size + 1, stride):
             yield r, c
 
-
-def save_patch(patch, poly_props, poly_idx, row, col, out_dir, raster, affine):
+def save_patch(patch, poly_idx, row, col, out_dir, raster, affine):
     ext = "png" if SAVE_AS_PNG else "tif"
     fname = f"patch_{poly_idx}_{row}_{col}.{ext}"
     fpath = os.path.join(out_dir, fname)
@@ -143,9 +138,7 @@ def save_patch(patch, poly_props, poly_idx, row, col, out_dir, raster, affine):
             rgb = np.transpose(patch[:3, :, :], (1, 2, 0))
             Image.fromarray(rgb).save(fpath)
         else:
-            trans = rasterio.windows.transform(
-                Window(col, row, PATCH_SIZE, PATCH_SIZE), affine
-            )
+            trans = rasterio.windows.transform(Window(col, row, PATCH_SIZE, PATCH_SIZE), affine)
             with rasterio.open(
                 fpath,
                 "w",
@@ -163,10 +156,7 @@ def save_patch(patch, poly_props, poly_idx, row, col, out_dir, raster, affine):
         return 0
     return 1
 
-
-def generate_patches_from_array(
-    img_array, affine, polygon_geom, out_dir, poly_props, poly_idx
-):
+def generate_patches_from_array(img_array, affine, polygon_geom, out_dir, poly_idx):
     patches_created = 0
     img_h, img_w = img_array.shape[1:3]
 
@@ -182,48 +172,41 @@ def generate_patches_from_array(
 
     try:
         mask_img = rasterio.features.geometry_mask(
-            [polygon_geom], out_shape=(img_h, img_w), transform=affine, invert=True
+            [polygon_geom],
+            out_shape=(img_h, img_w),
+            transform=affine,
+            invert=True,
         )
     except Exception as e:
         print(f"Error creating geometry mask for poly {poly_idx}: {e}")
         return patches_created
 
-    for r, c in tqdm(
-        make_patch_coords(img_h, img_w, PATCH_SIZE, OVERLAP_FACTOR),
-        desc=f"Poly {poly_idx}",
-        leave=False,
-    ):
+    pbar = tqdm(make_patch_coords(img_h, img_w, PATCH_SIZE, OVERLAP_FACTOR),
+                desc=f"Poly {poly_idx} | Patches: {patches_created}", leave=False)
+    for r, c in pbar:
         try:
             if patches_created >= PATCH_LIMIT:
                 break
 
-            if not np.all(mask_img[r : r + PATCH_SIZE, c : c + PATCH_SIZE]):
+            if not np.all(mask_img[r:r+PATCH_SIZE, c:c+PATCH_SIZE]):
                 continue
 
-            patch = img_array[:, r : r + PATCH_SIZE, c : c + PATCH_SIZE]
+            patch = img_array[:, r:r+PATCH_SIZE, c:c+PATCH_SIZE]
             if any(np.all(band == band[0, 0]) for band in patch):
                 continue
             if EXCLUDE_NODATA_PATCHES and np.any(patch == NODATA):
                 continue
 
-            final_patch = (
-                normalize_patch(patch, band_mins, band_maxs) if SAVE_AS_PNG else patch
-            )
-            saved = save_patch(
-                final_patch, poly_props, poly_idx, r, c, out_dir, None, affine
-            )
+            final_patch = normalize_patch(patch, band_mins, band_maxs) if SAVE_AS_PNG else patch
+            saved = save_patch(final_patch, poly_idx, r, c, out_dir, None, affine)
             if saved:
-                tqdm.write(
-                    f"Patch saved: patch_{poly_idx}_{r}_{c}.{'png' if SAVE_AS_PNG else 'tif'}"
-                )
-            patches_created += saved
-
+                patches_created += saved
+                pbar.set_description(f"Poly {poly_idx} | Patches: {patches_created}")
         except Exception as e:
             print(f"Error processing patch at ({r},{c}) for poly {poly_idx}: {e}")
             continue
 
     return patches_created
-
 
 def process_raster_mode(polys):
     try:
@@ -233,23 +216,16 @@ def process_raster_mode(polys):
                 print("No valid polygons intersect the raster bounds.")
                 return
             total = 0
-            for poly_idx, poly in tqdm(
-                valid_polys.iterrows(), total=len(valid_polys), desc="Raster Polys"
-            ):
+            pbar = tqdm(valid_polys.iterrows(), total=len(valid_polys), desc=f"Raster Polys | Patches: {total}")
+            for poly_idx, poly in pbar:
                 try:
                     if not poly.geometry or poly.geometry.is_empty:
                         print(f"Skipping empty or invalid geometry for poly {poly_idx}")
                         continue
                     img_arr, affine = mask(src, [poly.geometry], crop=True)
-                    patches = generate_patches_from_array(
-                        img_arr,
-                        affine,
-                        poly.geometry,
-                        OUTPUT_DIR,
-                        poly.to_dict(),
-                        poly_idx,
-                    )
+                    patches = generate_patches_from_array(img_arr, affine, poly.geometry, OUTPUT_DIR, poly_idx)
                     total += patches
+                    pbar.set_description(f"Raster Polys | Patches: {total}")
                     if total >= PATCH_LIMIT:
                         print(f"{PATCH_LIMIT} patches reached.")
                         return
@@ -259,7 +235,6 @@ def process_raster_mode(polys):
     except Exception as e:
         print(f"Error opening raster file: {e}")
 
-
 def compute_image_bbox(world_params, img_w, img_h):
     p_x, p_y, c_x, c_y = world_params
     west = c_x - p_x / 2
@@ -268,14 +243,11 @@ def compute_image_bbox(world_params, img_w, img_h):
     south = north + p_y * img_h
     return box(west, south, east, north)
 
-
 def extract_zip_info(zip_path, target_crs):
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
             files = zf.namelist()
-            jpeg_file = next(
-                (f for f in files if f.lower().endswith((".jpg", ".jpeg"))), None
-            )
+            jpeg_file = next((f for f in files if f.lower().endswith((".jpg", ".jpeg"))), None)
             world_file = next((f for f in files if f.lower().endswith(".jgw")), None)
             if not jpeg_file or not world_file:
                 raise ValueError(f"Zip file {zip_path} missing JPEG or world file.")
@@ -283,32 +255,23 @@ def extract_zip_info(zip_path, target_crs):
                 lines = f.read().decode("utf-8").splitlines()
             if len(lines) < 6:
                 raise ValueError(f"Invalid world file in {zip_path}.")
-            p_x, _, _, p_y, c_x, c_y = tuple(
-                map(float, [line.strip() for line in lines[:6]])
-            )
+            p_x, _, _, p_y, c_x, c_y = tuple(map(float, [line.strip() for line in lines[:6]]))
             world_params = (p_x, p_y, c_x, c_y)
             with zf.open(jpeg_file) as f:
                 with Image.open(f) as img:
                     img_w, img_h = img.size
             bbox = compute_image_bbox(world_params, img_w, img_h)
             bbox = gpd.GeoSeries([bbox], crs=target_crs).iloc[0]
-            return {
-                "zip_path": zip_path,
-                "jpeg_file": jpeg_file,
-                "world_params": world_params,
-                "bbox": bbox,
-            }
+            return {"zip_path": zip_path, "jpeg_file": jpeg_file, "world_params": world_params, "bbox": bbox}
     except Exception as e:
         print(f"Error extracting zip info from {zip_path}: {e}")
         raise
-
 
 def get_affine_from_world(world_params):
     p_x, p_y, c_x, c_y = world_params
     west = c_x - p_x / 2
     north = c_y - p_y / 2
     return from_origin(west, north, p_x, -p_y)
-
 
 def load_jpeg_from_zip(zip_info):
     try:
@@ -319,7 +282,6 @@ def load_jpeg_from_zip(zip_info):
     except Exception as e:
         print(f"Error loading JPEG from {zip_info['zip_path']}: {e}")
         raise
-
 
 def process_zip_mode(target_crs, polys):
     zip_infos = []
@@ -333,9 +295,8 @@ def process_zip_mode(target_crs, polys):
                 continue
 
     total = 0
-    for poly_idx, poly in tqdm(
-        polys.iterrows(), total=len(polys), desc="Polygons processed"
-    ):
+    pbar = tqdm(polys.iterrows(), total=len(polys), desc=f"Polygons processed | Patches: {total}")
+    for poly_idx, poly in pbar:
         try:
             if not poly.geometry or poly.geometry.is_empty:
                 print(f"Skipping empty or invalid geometry for poly {poly_idx}")
@@ -349,27 +310,18 @@ def process_zip_mode(target_crs, polys):
                     img_arr = load_jpeg_from_zip(zinfo)
                     affine = get_affine_from_world(zinfo["world_params"])
                     standardized_img = np.transpose(img_arr, (2, 0, 1))
-                    patches = generate_patches_from_array(
-                        standardized_img,
-                        affine,
-                        poly_geom,
-                        OUTPUT_DIR,
-                        poly.to_dict(),
-                        poly_idx,
-                    )
+                    patches = generate_patches_from_array(standardized_img, affine, poly_geom, OUTPUT_DIR, poly_idx)
                     total += patches
+                    pbar.set_description(f"Polygons processed | Patches: {total}")
                     if total >= PATCH_LIMIT:
                         print(f"{PATCH_LIMIT} patches reached.")
                         return
                 except Exception as e:
-                    print(
-                        f"Error processing zip {zinfo['zip_path']} for poly {poly_idx}: {e}"
-                    )
+                    print(f"Error processing zip {zinfo['zip_path']} for poly {poly_idx}: {e}")
                     continue
         except Exception as e:
             print(f"Error processing polygon {poly_idx} in ZIP mode: {e}")
             continue
-
 
 def main():
     try:
@@ -394,7 +346,6 @@ def main():
             process_raster_mode(filtered_polys)
     except Exception as err:
         print(f"Error in main: {err}")
-
 
 if __name__ == "__main__":
     main()
