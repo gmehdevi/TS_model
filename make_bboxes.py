@@ -16,14 +16,14 @@ warnings.filterwarnings("ignore")
 Image.MAX_IMAGE_PIXELS = None
 
 # ------------------ Configuration ------------------
-GEOJSON_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/Bounding_boxes_UHUL"  # Directory with GeoJSON files
-ZIP_FOLDER = "/mnt/Gabriel/Ortofoto/"  # Directory containing ZIP files (with JPEG + world file)
-SHAPEFILE = "/mnt/Gabriel/Ortofoto/SPT_2023/F_A_SPT_2023.shp"  # Shapefile with polygons (SPT field)
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/bbox"  # Base folder for output patches
+GEOJSON_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/Bounding_boxes_UHUL" 
+ZIP_FOLDER = "/mnt/Gabriel/Ortofoto/"
+SHAPEFILE = "/mnt/Gabriel/Ortofoto/SPT_2023/F_A_SPT_2023.shp"
+OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/bbox"
 
 SPT_FIELD = "SPT"
-MAX_SAMPLES_PER_CLASS = None  # No limit if None
-PADDING_FACTOR = 0.05         # Increase bounding boxes by 5%
+MAX_SAMPLES_PER_CLASS = None 
+PADDING_FACTOR = 0.05 
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 

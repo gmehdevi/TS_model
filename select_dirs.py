@@ -9,9 +9,6 @@ PATTERN = "C1"
 INVERT = True
 
 def combine_directories(src, dest, pattern, invert=False):
-    """
-    Combine all files from subdirectories in src that match the pattern into dest.
-    """
     if not os.path.exists(dest):
         os.makedirs(dest)
     

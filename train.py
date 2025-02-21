@@ -17,14 +17,10 @@ import torch.optim as optim
 from torchvision import datasets, transforms
 from sklearn.metrics import confusion_matrix, classification_report, precision_score
 
-# Import model-building functions.
+from models import build_ENetB0, build_MNv2, build_ResNet50, build_MNv3
 from cas_vit import build_cas_vit
-from mnv2 import build_MNv2, build_MNv3
-from ENetB0 import build_ENetB0
-from ResNet50 import build_ResNet50
 
-# Global sample limit.
-SAMPLE_LIMIT = 3000
+SAMPLE_LIMIT = 6000
 
 def setup_logging(log_level):
     logger = logging.getLogger()
@@ -100,10 +96,6 @@ def get_model_summary(model):
 
 def build_model(model_type, input_shape, num_classes, fine_tune=False,
                 variable_input=False, variant=None, **kwargs):
-    """
-    Selects and builds a model based on model_type.
-    Additional keyword arguments (e.g. dropout_rate, width_mult) are passed to the builder.
-    """
     logging.info("Building model of type: %s", model_type)
     if model_type == "CAS-ViT":
         variant = variant or "CAS-ViT-M"
