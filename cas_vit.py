@@ -150,6 +150,6 @@ class CASViT(nn.Module):
         return logits
 
 
-def build_cas_vit(input_shape, num_classes, variant="CAS-ViT-M", mlp_ratio=4, drop_rate=0.0):
+def build_cas_vit(input_shape, num_classes, variant="CAS-ViT-T", mlp_ratio=4, drop_rate=0.0):
     model = CASViT(input_shape, num_classes, variant, mlp_ratio, drop_rate)
     return model
