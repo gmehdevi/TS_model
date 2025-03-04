@@ -1,7 +1,6 @@
 #!/usr/bin/env python3.10
 import os
 import shutil
-import argparse
 
 SRC_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/bbox"
 DEST_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/bbox_test"
@@ -33,7 +32,7 @@ def main():
         DEST_DIR = DEST_DIR + "_" + PATTERN
 
     print(f"Source Directory: {SRC_DIR}")
-    print(f"Combining subdirectories that {'do NOT start with' if INVERT else 'start with'} '{PATTERN}'")
+    print(f"Combining subdirectories that {'does NOT' if INVERT else 'start with'} '{PATTERN}'")
     print(f"Destination Directory: {DEST_DIR}")
 
     combine_directories(SRC_DIR, DEST_DIR, PATTERN, INVERT)

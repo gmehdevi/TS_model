@@ -19,51 +19,59 @@ from rasterio.transform import from_origin
 warnings.filterwarnings("ignore", category=UserWarning)
 Image.MAX_IMAGE_PIXELS = None
 
-ZIP_FOLDER = "/mnt/Gabriel/Ortofoto/"  # "" or None if using a merged raster.
+ZIP_FOLDER = "/mnt/Gabriel/Ortofoto"  # "" or None if using a merged raster.
 RASTER_FILE = None
 SAVE_AS_PNG = True
 PATCH_LIMIT = 6000
 
 SHAPE_FILE = f"{ZIP_FOLDER}/SPT_2023/F_A_SPT_2023.shp"
 GEOJSON_FILE = f"{SHAPE_FILE.removesuffix('.shp')}.geojson"
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/NineLess128"
+OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDs/Other"
 
 PATCH_SIZE = 128
 OVERLAP_FACTOR = 0.5
 EXCLUDE_NODATA_PATCHES = True
 NODATA = 0
 
-PROPERTY_FILTER = [("SPT", "not like", "9")]
+PROPERTY_FILTER = [("SPT", "not like", "1"),
+                   ("SPT", "not like", "4"),
+                   ("SPT", "not like", "5"),
+                   ("SPT", "not like", "6"),
+                   ("SPT", "not like", "8"),
+                   ("SPT", "not like", "9x")]
+
+
+# : n corresponds to the number of 128x128 patches that were obtained by an exact match of C followed by the SPT code of the category within current dataset resources.
 
 # 0 Souše
 
-# 1 smrk ztepilý
-# 1e smrk pichlavý, smrk omorika, smrk Engelmannův, smrk černý, smrk sivý, smrky ostatní
+# 1 smrk ztepilý : 6000+
+# 1e smrk pichlavý, smrk omorika, smrk Engelmannův, smrk černý, smrk sivý, smrky ostatní : 1
 
-# 2 jedle bělokorá
-# 2e jedle obrovská, jedle ojíněná, jedle kavkazská, jedle vznešená, jedle ostatní, douglaska, tisolistá
+# 2 jedle bělokorá : 10
+# 2e jedle obrovská, jedle ojíněná, jedle kavkazská, jedle vznešená, jedle ostatní, douglaska, tisolistá : 205
 
-# 3 borovice lesní
-# 3e borovice černá, banksovka, vejmutovka, limba, borovice pokroucená, borovice ostatní
+# 3 borovice lesní : 639
+# 3e borovice černá, banksovka, vejmutovka, limba, borovice pokroucená, borovice ostatní : 107
 
-# 4 modřín evropský, modříny ostatní
-# 4k kosodřevina, blatka
-# 4x tis červený, jalovec obecný, ostatní jehličnaté
+# 4 modřín evropský, modříny ostatní : 1624
+# 4k kosodřevina, blatka : 0
+# 4x tis červený, jalovec obecný, ostatní jehličnaté : 0
 
 # 5 dub letní, dub zimní, dub pýřitý, dub bahenní, dub cer, jilm habrolistý, jilm horský,
-# vaz, lípa srdčitá, lípa velkolistá, lípa stříbrná
-# 5e dub letní slavonský, dub červený, duby ostatní, ořešák královský, ořešák černý
+# vaz, lípa srdčitá, lípa velkolistá, lípa stříbrná : 3856
+# 5e dub letní slavonský, dub červený, duby ostatní, ořešák královský, ořešák černý : 199
 
-# 6 buk lesní, javor mléč, javor klen, třešeň ptačí
+# 6 buk lesní, javor mléč, javor klen, třešeň ptačí : 5029+
 
-# 7 jasan ztepilý, jasan úzkolistý
-# 7e akát
+# 7 jasan ztepilý, jasan úzkolistý : 1690
+# 7e akát : 503 
 
-# 8 olše lepkavá, olše šedá, olše zelená
+# 8 olše lepkavá, olše šedá, olše zelená: 5799
 
-# 9 vrba bílá, v. křehká, topol bílý, topol černý, osika, topoly šlechtěné, ostatní topoly nešlechtěné
-# 9e kaštanovník jedlý, jírovec maďal, platan javorolistý, javor jasanolistý, jasan americký, javory ostatní, pajasan žláznatý
-# 9x habr obecný, javor babyka, bříza bradavičnatá, bříza pýřitá, jíva, střemcha pozdní, jeřáb ptačí, břek, muk, hrušeň, jabloň, ostatní listnaté tvrdé, ostatní listnaté měkké, keře
+# 9 vrba bílá, v. křehká, topol bílý, topol černý, osika, topoly šlechtěné, ostatní topoly nešlechtěné : 207
+# 9e kaštanovník jedlý, jírovec maďal, platan javorolistý, javor jasanolistý, jasan americký, javory ostatní, pajasan žláznatý : 0
+# 9x habr obecný, javor babyka, bříza bradavičnatá, bříza pýřitá, jíva, střemcha pozdní, jeřáb ptačí, břek, muk, hrušeň, jabloň, ostatní listnaté tvrdé, ostatní listnaté měkké, keře : 2398
 
 def try_convert(value):
     for cast in (int, float):

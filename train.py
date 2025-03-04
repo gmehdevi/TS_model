@@ -5,7 +5,7 @@ import shutil
 import configparser
 import logging
 import argparse
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -20,17 +20,15 @@ from sklearn.metrics import confusion_matrix, classification_report, precision_s
 from models import build_ENetB0, build_MNv2, build_ResNet50, build_MNv3
 from cas_vit import build_cas_vit
 
-SAMPLE_LIMIT = 6000
+SAMPLE_LIMIT = 1600  # Maximum number of samples per class for training
 
 def setup_logging(log_level):
     logger = logging.getLogger()
     if logger.hasHandlers():
         logger.handlers.clear()  # Remove any existing handlers.
     numeric_level = getattr(logging, log_level.upper(), logging.INFO)
-    logging.basicConfig(
-        level=numeric_level,
-        format="%(asctime)s - %(levelname)s - %(message)s"
-    )
+    logging.basicConfig(level=numeric_level,
+                        format="%(asctime)s - %(levelname)s - %(message)s")
     logging.info("Logging initialized at level: %s", log_level.upper())
 
 def load_config(config_path):
@@ -56,11 +54,11 @@ def split_dataset(source_dir, train_dir, val_dir, test_dir=None, train_ratio=0.7
         n = len(images)
         if test_dir:
             total = train_ratio + val_ratio + test_ratio
-            train_ratio /= total
-            val_ratio /= total
-            test_ratio /= total
-            n_train = int(n * train_ratio)
-            n_val = int(n * val_ratio)
+            train_ratio_norm = train_ratio / total
+            val_ratio_norm = val_ratio / total
+            test_ratio_norm = test_ratio / total
+            n_train = int(n * train_ratio_norm)
+            n_val = int(n * val_ratio_norm)
             train_images = images[:n_train]
             val_images = images[n_train:n_train+n_val]
             test_images = images[n_train+n_val:]
@@ -80,13 +78,12 @@ def split_dataset(source_dir, train_dir, val_dir, test_dir=None, train_ratio=0.7
                 except Exception as e:
                     logging.warning("Failed to copy image %s: %s", img, str(e))
                     split_images.remove(img)
-                
     logging.info("Dataset split completed.")
 
 def get_model_summary(model):
     total_params = sum(p.numel() for p in model.parameters())
     trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    num_layers = sum(1 for _ in model.modules()) - 1  # Exclude top-level module.
+    num_layers = sum(1 for _ in model.modules()) - 1  # Exclude the top-level module.
     summary_str = (
         f"Model Summary: {num_layers} layers, "
         f"Total params: {total_params:,}, "
@@ -111,6 +108,20 @@ def build_model(model_type, input_shape, num_classes, fine_tune=False,
         return build_MNv3(num_classes, fine_tune=fine_tune, **kwargs)
     else:
         raise ValueError(f"Unknown model_type: {model_type}")
+
+def sample_equal_dataset(dataset, sample_limit):
+    class_samples = defaultdict(list)
+    for sample in dataset.samples:
+        path, label = sample
+        class_samples[label].append(sample)
+    new_samples = []
+    for label, samples in class_samples.items():
+        if len(samples) > sample_limit:
+            new_samples.extend(random.sample(samples, sample_limit))
+        else:
+            new_samples.extend(samples)
+    dataset.samples = new_samples
+    return dataset
 
 def train_one_epoch(model, loader, criterion, optimizer, device):
     model.train()
@@ -156,7 +167,6 @@ def validate(model, loader, criterion, device):
 
 def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
                  train_precs, val_precs, base_folder, class_names, conf_matrix, class_report):
-    # Loss plot
     plt.figure(figsize=(10,8))
     plt.plot(epochs, train_losses, label="Train Loss")
     plt.plot(epochs, val_losses, label="Validation Loss")
@@ -165,7 +175,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     plt.legend()
     plt.savefig(os.path.join(base_folder, "loss.png"))
     plt.close()
-    # Accuracy plot
+
     plt.figure(figsize=(10,8))
     plt.plot(epochs, train_accs, label="Train Accuracy")
     plt.plot(epochs, val_accs, label="Validation Accuracy")
@@ -174,7 +184,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     plt.legend()
     plt.savefig(os.path.join(base_folder, "accuracy.png"))
     plt.close()
-    # Precision plot
+
     plt.figure(figsize=(10,8))
     plt.plot(epochs, train_precs, label="Train Precision")
     plt.plot(epochs, val_precs, label="Validation Precision")
@@ -183,7 +193,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     plt.legend()
     plt.savefig(os.path.join(base_folder, "precision.png"))
     plt.close()
-    # Confusion Matrix
+
     plt.figure(figsize=(8,6))
     sns.heatmap(conf_matrix, annot=True, fmt="d", cmap="Blues",
                 xticklabels=class_names, yticklabels=class_names)
@@ -192,7 +202,7 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     plt.title("Confusion Matrix")
     plt.savefig(os.path.join(base_folder, "confusion_matrix.png"))
     plt.close()
-    # Save metrics to file.
+
     with open(os.path.join(base_folder, "metrics.txt"), "w") as f:
         f.write("Epoch,Train Loss,Val Loss,Train Accuracy,Val Accuracy,Train Precision,Val Precision\n")
         for i in range(len(epochs)):
@@ -205,13 +215,14 @@ def plot_metrics(epochs, train_losses, val_losses, train_accs, val_accs,
     logging.info("Metrics and plots saved to folder: %s", base_folder)
 
 def main():
-    parser = argparse.ArgumentParser(description="Train Tree Species Classifier.")
+    parser = argparse.ArgumentParser(description="Train Tree Species Classifier with optional advanced augmentation.")
     parser.add_argument("--config", "-c", type=str, default="../config.ini", help="Path to config file")
     parser.add_argument("--load", "-l", type=str, default=None, help="Path to saved model checkpoint for resuming training")
     parser.add_argument("--test", action="store_true", help="Enable creation of a separate test set")
     parser.add_argument("--train_ratio", type=float, default=0.7, help="Train set percentage")
     parser.add_argument("--val_ratio", type=float, default=0.2, help="Validation set percentage")
     parser.add_argument("--test_ratio", type=float, default=0.1, help="Test set percentage")
+    parser.add_argument("--advanced_augment", action="store_true", help="Enable advanced augmentation methods")
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -240,11 +251,13 @@ def main():
     augment = config["DEFAULT"].getboolean("augment", True)
     shuffle_data = config["DEFAULT"].getboolean("shuffle", True)
     model_type = config["DEFAULT"].get("model_type", "CAS-ViT")
+    image_formats = config["FORMATS"].get("image_formats", "png,jpg,jpeg,tif,tiff").split(",")
+
     early_stopping = config["TRAINING"].getboolean("use_early_stopping", False)
     early_stopping_patience = int(config["TRAINING"].get("early_stopping_patience", 5))
-    dropout_rate = float(config["DEFAULT"].get("dropout_rate", 0.2))
-    width_mult = float(config["DEFAULT"].get("width_mult", 1.0))
-    image_formats = config["FORMATS"].get("image_formats", "png,jpg,jpeg,tif,tiff").split(",")
+    early_stopping_monitor = config["TRAINING"].get("early_stopping_monitor", "val_loss")
+    early_stopping_mode = config["TRAINING"].get("early_stopping_mode", "min")
+    early_stopping_min_delta = float(config["TRAINING"].get("early_stopping_min_delta", 1e-3))
 
     logging.info("Preparing dataset splits...")
     train_dir = os.path.join(data_dir, "train")
@@ -253,13 +266,21 @@ def main():
     if not (os.path.exists(train_dir) and os.path.exists(val_dir)) or (args.test and not os.path.exists(test_dir)):
         split_dataset(data_dir, train_dir, val_dir, test_dir, train_ratio, val_ratio, test_ratio, image_formats)
 
-    logging.info("Defining data transforms...")
-    from torchvision import transforms  # Import here to avoid circular issues
-    train_transforms = transforms.Compose([
-        transforms.Resize((image_size, image_size)),
-        transforms.RandomHorizontalFlip() if augment else transforms.Lambda(lambda x: x),
-        transforms.ToTensor(),
-    ])
+    if args.advanced_augment:
+        train_transforms = transforms.Compose([
+            transforms.Resize((image_size, image_size)),
+            transforms.RandomHorizontalFlip(),
+            transforms.RandomRotation(20),
+            transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1),
+            transforms.RandomResizedCrop(image_size, scale=(0.8, 1.0)),
+            transforms.ToTensor(),
+        ])
+    else:
+        train_transforms = transforms.Compose([
+            transforms.Resize((image_size, image_size)),
+            transforms.RandomHorizontalFlip() if augment else transforms.Lambda(lambda x: x),
+            transforms.ToTensor(),
+        ])
     val_transforms = transforms.Compose([
         transforms.Resize((image_size, image_size)),
         transforms.ToTensor(),
@@ -286,7 +307,6 @@ def main():
     os.makedirs(base_folder, exist_ok=True)
     model_output = os.path.join(base_folder, "model.pth")
 
-    # Build or load model.
     if args.load is not None:
         logging.info("Resuming training from checkpoint: %s", args.load)
         checkpoint = torch.load(args.load, map_location=device)
@@ -302,8 +322,7 @@ def main():
                                 variable_input=variable_input, variant=variant)
         new_state_dict = OrderedDict()
         for k, v in checkpoint["state_dict"].items():
-            name = k.replace("module.", "")
-            new_state_dict[name] = v
+            new_state_dict[k.replace("module.", "")] = v
         model.load_state_dict(new_state_dict)
     else:
         logging.info("Building model from scratch...")
@@ -316,7 +335,10 @@ def main():
     criterion = nn.CrossEntropyLoss()
     optimizer = optim.Adam(model.parameters(), lr=1e-3)
 
-    best_val_loss = float("inf")
+    if early_stopping:
+        best_metric = float("inf") if early_stopping_mode == "min" else -float("inf")
+    else:
+        best_metric = None
     patience_counter = 0
 
     train_losses, val_losses = [], []
@@ -324,10 +346,9 @@ def main():
     train_precisions, val_precisions = [], []
 
     logging.info("Starting training loop for %d epochs...", epochs)
-    
     for epoch in range(epochs):
         train_loss, train_acc, train_prec, _, _ = train_one_epoch(model, train_loader, criterion, optimizer, device)
-        val_loss, val_acc, val_prec, val_preds, val_targets = validate(model, val_loader, criterion, device)
+        val_loss, val_acc, val_prec, _, _ = validate(model, val_loader, criterion, device)
 
         train_losses.append(train_loss)
         train_accuracies.append(train_acc)
@@ -336,34 +357,52 @@ def main():
         val_accuracies.append(val_acc)
         val_precisions.append(val_prec)
 
-        logging.info(
-            "Epoch %d/%d - Train Loss: %.4f, Train Acc: %.4f, Train Prec: %.4f | "
-            "Val Loss: %.4f, Val Acc: %.4f, Val Prec: %.4f",
-            epoch+1, epochs, train_loss, train_acc, train_prec, val_loss, val_acc, val_prec
-        )
+        # Print epoch metrics along with succinct patience info
+        logging.info("Epoch %d/%d - Train: Loss=%.4f, Acc=%.4f, Prec=%.4f | Val: Loss=%.4f, Acc=%.4f, Prec=%.4f (Patience: %d/%d)",
+                     epoch+1, epochs, train_loss, train_acc, train_prec, val_loss, val_acc, val_prec, patience_counter, early_stopping_patience)
 
-        checkpoint = {
-            "model_type": model_type,
-            "num_classes": num_classes,
-            "input_shape": input_shape,
-            "variant": variant,
-            "state_dict": model.state_dict(),
-        }
         if early_stopping:
-            if val_loss < best_val_loss - 1e-3:
-                best_val_loss = val_loss
+            if early_stopping_monitor == "val_loss":
+                current_metric = val_loss
+            elif early_stopping_monitor == "val_accuracy":
+                current_metric = val_acc
+            elif early_stopping_monitor == "val_precision":
+                current_metric = val_prec
+            else:
+                current_metric = val_loss
+
+            improvement = False
+            if early_stopping_mode == "min":
+                if current_metric < best_metric - early_stopping_min_delta:
+                    improvement = True
+            elif early_stopping_mode == "max":
+                if current_metric > best_metric + early_stopping_min_delta:
+                    improvement = True
+
+            if improvement:
+                best_metric = current_metric
                 patience_counter = 0
-                torch.save(checkpoint, model_output)
-                logging.info("Best model updated and checkpoint saved.")
+                torch.save({"model_type": model_type,
+                            "num_classes": num_classes,
+                            "input_shape": input_shape,
+                            "variant": variant,
+                            "class_names": class_names,
+                            "state_dict": model.state_dict()},
+                           model_output)
             else:
                 patience_counter += 1
                 if patience_counter >= early_stopping_patience:
-                    logging.info("Early stopping triggered after %d epochs without improvement.", patience_counter)
+                    logging.info("Early stopping triggered: %d epochs without improvement.", patience_counter)
                     break
         else:
-            torch.save(checkpoint, model_output)
+            torch.save({"model_type": model_type,
+                        "num_classes": num_classes,
+                        "input_shape": input_shape,
+                        "variant": variant,
+                        "class_names": class_names,
+                        "state_dict": model.state_dict()},
+                       model_output)
 
-    # Evaluate on validation set.
     model.eval()
     all_preds, all_labels = [], []
     with torch.no_grad():

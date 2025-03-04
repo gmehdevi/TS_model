@@ -61,7 +61,7 @@ def build_ResNet50(num_classes, fine_tune=False, dropout_rate=0.0, pretrained=Tr
 
 def build_ENetB0(num_classes, fine_tune=False, dropout_rate=0.2, pretrained=True):
     model = models.efficientnet_b0(
-        weights=models.EfficientNet_B0_Weights.IMAGENET1K_V2 if pretrained else None
+        weights=models.EfficientNet_B0_Weights.IMAGENET1K_V1 if pretrained else None
     )
     if not fine_tune:
         for param in model.parameters():
