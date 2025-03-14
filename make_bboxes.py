@@ -6,6 +6,7 @@ import logging
 import zipfile
 import numpy as np
 from shapely.geometry import shape, box
+from shapely.strtree import STRtree
 import geopandas as gpd
 from rasterio.transform import from_origin
 from PIL import Image
@@ -13,9 +14,18 @@ from tqdm import tqdm
 import warnings
 import gc
 
-
 warnings.filterwarnings("ignore")
 Image.MAX_IMAGE_PIXELS = None
+
+#  ------------------ Configuration ------------------
+GEOJSON_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/new_bboxes"  # Directory with GeoJSON files
+ZIP_FOLDER = "/mnt/Gabriel/Ortofoto/"  # Directory containing ZIP files (with JPEG + world file)
+SHAPEFILE = "/mnt/Gabriel/Ortofoto/SPT_2023/F_A_SPT_2023.shp"  # Shapefile with polygons (SPT field)
+OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/new_bbox/"  # Base folder for output patches
+
+SPT_FIELD = "SPT"
+MAX_SAMPLES_PER_CLASS = None  # No limit if None
+PADDING_FACTOR = 0.1  # Padding factor for bounding box extraction
 
 # ------------------ Custom Logging Setup ------------------
 class TqdmLoggingHandler(logging.Handler):
@@ -38,16 +48,6 @@ handler = TqdmLoggingHandler()
 handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
 logger.addHandler(handler)
 
-# ------------------ Configuration ------------------
-GEOJSON_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/Bounding_boxes_UHUL"  # Directory with GeoJSON files
-ZIP_FOLDER = "/mnt/Gabriel/Ortofoto/"  # Directory containing ZIP files (with JPEG + world file)
-SHAPEFILE = "/mnt/Gabriel/Ortofoto/SPT_2023/F_A_SPT_2023.shp"  # Shapefile with polygons (SPT field)
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPT_2023/bbox/"  # Base folder for output patches
-
-SPT_FIELD = "SPT"
-MAX_SAMPLES_PER_CLASS = None  # No limit if None
-PADDING_FACTOR = 0.1         # Increase bounding boxes by 5%
-
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # ------------------ CRS Enforcement & Shapefile Loading ------------------
@@ -64,8 +64,8 @@ elif gdf_shp.crs.to_string() != "EPSG:5514":
     gdf_shp = gdf_shp.to_crs(epsg=5514)
 shp_sindex = gdf_shp.sindex
 
-# ------------------ Global ZIP Cache ------------------
-zip_cache = {}  # Cache for loaded JPEG images from ZIP files
+# ------------------ Global Caches ------------------
+zip_image_cache = {}  # Cache for loaded JPEG images from ZIP files
 
 # ------------------ Helper Functions ------------------
 def pad_geometry(geom, padding_factor):
@@ -103,13 +103,14 @@ def extract_zip_info(zip_path):
             if not jpeg_file or not world_file:
                 raise ValueError("Missing JPEG or world file.")
             with zf.open(world_file) as f:
-                lines = f.read().decode('utf-8').splitlines()
+                # Only read the first 6 lines
+                lines = [f.readline().decode('utf-8').strip() for _ in range(6)]
             if len(lines) < 6:
                 raise ValueError("Invalid world file.")
-            p_x = float(lines[0].strip())
-            p_y = float(lines[3].strip())
-            c_x = float(lines[4].strip())
-            c_y = float(lines[5].strip())
+            p_x = float(lines[0])
+            p_y = float(lines[3])
+            c_x = float(lines[4])
+            c_y = float(lines[5])
             world_params = (p_x, p_y, c_x, c_y)
             with zf.open(jpeg_file) as f:
                 with Image.open(f) as img:
@@ -123,14 +124,23 @@ def extract_zip_info(zip_path):
         return None
 
 def load_jpeg_from_zip(zip_info):
-    """Load and return the JPEG image from a zip file as a NumPy array (no caching)."""
+    """
+    Load and return the JPEG image from a zip file as a NumPy array.
+    Uses a cache to avoid reloading the same image multiple times.
+    """
+    global zip_image_cache
+    zip_path = zip_info['zip_path']
+    if zip_path in zip_image_cache:
+        return zip_image_cache[zip_path]
     try:
-        with zipfile.ZipFile(zip_info['zip_path'], 'r') as zf:
+        with zipfile.ZipFile(zip_path, 'r') as zf:
             with zf.open(zip_info['jpeg_file']) as f:
                 with Image.open(f) as img:
-                    return np.array(img.convert("RGB"))
+                    image = np.array(img.convert("RGB"))
+        zip_image_cache[zip_path] = image
+        return image
     except Exception as e:
-        logger.error(f"Error loading JPEG from {zip_info['zip_path']}: {e}")
+        logger.error(f"Error loading JPEG from {zip_path}: {e}")
         return None
 
 def extract_patch_from_zip(zip_info, padded_geom):
@@ -174,7 +184,7 @@ def extract_patch_from_zip(zip_info, padded_geom):
         logger.error(f"Error during patch extraction: {e}")
         return None
 
-def process_geojson_file(geojson_path, zip_infos):
+def process_geojson_file(geojson_path, zip_infos, zip_tree, zip_bbox_to_info):
     """
     Process a GeoJSON file. For each feature, compute the padded geometry and its centroid.
     Then, select a ZIP candidate (based on centroid containment) and classify the feature
@@ -198,7 +208,9 @@ def process_geojson_file(geojson_path, zip_infos):
             logger.error(f"Error processing geometry: {e}")
             continue
 
-        zip_candidates = [zi for zi in zip_infos if zi is not None and zi['bbox'].contains(centroid)]
+        # Query the spatial index for candidate ZIPs
+        candidate_bboxes = zip_tree.query(centroid)
+        zip_candidates = [zip_bbox_to_info[id(b)] for b in candidate_bboxes if b.contains(centroid)]
         if not zip_candidates:
             logger.info("Feature centroid not contained in any ZIP image; skipping.")
             continue
@@ -224,7 +236,8 @@ def process_geojson_file(geojson_path, zip_infos):
         os.makedirs(spt_folder, exist_ok=True)
         if MAX_SAMPLES_PER_CLASS is not None:
             try:
-                existing = len([f for f in os.listdir(spt_folder) if os.path.isfile(os.path.join(spt_folder, f))])
+                # Using os.scandir for efficiency in listing directory contents.
+                existing = sum(1 for entry in os.scandir(spt_folder) if entry.is_file())
             except Exception as e:
                 logger.error(f"Error listing directory {spt_folder}: {e}")
                 existing = 0
@@ -251,6 +264,7 @@ def process_geojson_file(geojson_path, zip_infos):
             logger.error(f"Error saving patch image: {e}")
 
 def main():
+    global zip_image_cache
     logger.info("Extracting ZIP info...")
     zip_files = glob.glob(os.path.join(ZIP_FOLDER, "*.zip"))
     zip_infos = []
@@ -262,17 +276,27 @@ def main():
         logger.error("No valid zip files found in ZIP_FOLDER.")
         return
 
+    # Build a spatial index for ZIP bounding boxes.
+    zip_bboxes = []
+    zip_bbox_to_info = {}
+    for zi in zip_infos:
+        if zi is not None:
+            bbox = zi['bbox']
+            zip_bboxes.append(bbox)
+            zip_bbox_to_info[id(bbox)] = zi
+    zip_tree = STRtree(zip_bboxes)
+
     geojson_files = glob.glob(os.path.join(GEOJSON_DIR, "*.geojson"))
     if not geojson_files:
         logger.error(f"No GeoJSON files found in {GEOJSON_DIR}.")
         return
 
-
     logger.info(f"Found {len(geojson_files)} GeoJSON files. Starting processing...")
     for gj in tqdm(geojson_files, desc="Processing GeoJSON files"):
         try:
-            process_geojson_file(gj, zip_infos)
-            zip_cache.clear()
+            process_geojson_file(gj, zip_infos, zip_tree, zip_bbox_to_info)
+            # Clear the JPEG cache after processing each GeoJSON file to free memory.
+            zip_image_cache.clear()
             gc.collect()
         except Exception as e:
             logger.error(f"Error processing GeoJSON file {gj}: {e}")
