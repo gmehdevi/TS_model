@@ -24,6 +24,7 @@ SHAPE_FILE = f"{ZIP_FOLDER}/SPT_2023/F_A_SPT_2023.shp"
 OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPTDataset256"
 PATCH_SIZE = 256
 OVERLAP_FACTOR = 0.5
+
 PATCH_LIMIT = 300  # Limit per SPT folder.
 SAVE_AS_PNG = True
 EXCLUDE_NODATA_PATCHES = True
@@ -36,7 +37,6 @@ EXCLUDED_SUBSTRINGS = []
 # Cache patch counts to avoid repeated disk calls.
 patch_counts = {}
 
-# --- Helper Functions ---
 
 def get_cached_folder_patch_count(folder):
     """Return the number of patch files in the given folder, using our cache."""
