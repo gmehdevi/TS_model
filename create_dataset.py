@@ -1,16 +1,17 @@
 #!/usr/bin/env python3.10
 import os
+import time
 import zipfile
 import warnings
-import math
-import time
+from collections import OrderedDict
 
+import numpy as np
 import rasterio
 from rasterio.windows import Window
 import rasterio.features
 import geopandas as gpd
-import numpy as np
 from shapely.geometry import box
+from shapely.prepared import prep
 from PIL import Image
 from tqdm import tqdm
 from rasterio.transform import from_origin
@@ -19,27 +20,24 @@ warnings.filterwarnings("ignore", category=UserWarning)
 Image.MAX_IMAGE_PIXELS = None
 
 # --- Configuration ---
+TARGET_CRS = "EPSG:5514"  # Krovak 5514
 ZIP_FOLDER = "/mnt/Gabriel/Ortofoto"
-SHAPE_FILE = f"{ZIP_FOLDER}/SPT_2023/F_A_SPT_2023.shp"
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPTDataset"
+SHAPE_FILE = os.path.join(ZIP_FOLDER, "SPT_2023", "F_A_SPT_2023.shp")
+OUTPUT_DIR = os.path.join(ZIP_FOLDER, "SPTDataset")
 PATCH_SIZE = 128
 OVERLAP_FACTOR = 0.5
-
-PATCH_LIMIT = None
+PATCH_LIMIT = 0
 SAVE_AS_PNG = True
-EXCLUDE_NODATA_PATCHES = True
+# NODATA config still exists but is no longer used for patch exclusion.
 NODATA = 0
-
-# Exclusion filters (adjust as needed)
+MAX_ZIP_CACHE_SIZE = 10
 EXCLUSION_CHARS = set()
 EXCLUDED_SUBSTRINGS = []
 
-# Cache patch counts to avoid repeated disk calls.
+# Global patch count cache.
 patch_counts = {}
 
-
 def get_cached_folder_patch_count(folder):
-    """Return the number of patch files in the given folder, using our cache."""
     if folder in patch_counts:
         return patch_counts[folder]
     try:
@@ -53,144 +51,150 @@ def get_cached_folder_patch_count(folder):
 def update_patch_count(folder, count):
     patch_counts[folder] = patch_counts.get(folder, 0) + count
 
-def normalize_patch(patch, band_mins, band_maxs):
-    """Normalize patch pixel values using per-band min/max and clip to 0-255."""
-    band_mins = np.array(band_mins)[:, None, None]
-    band_maxs = np.array(band_maxs)[:, None, None]
-    diff = band_maxs - band_mins
-    diff[diff == 0] = 1  # Avoid division by zero
-    norm = ((patch - band_mins) / diff * 255).clip(0, 255).astype(np.uint8)
-    return norm
+class ZipImageCache:
+    """Bounded LRU cache for loaded ZIP images."""
+    def __init__(self, max_size=MAX_ZIP_CACHE_SIZE):
+        self.cache = OrderedDict()
+        self.max_size = max_size
 
-def make_patch_coords(img_h, img_w, patch_size, overlap):
-    """Return a list of (r, c) coordinates for the top-left corner of each patch."""
-    stride = max(1, int(patch_size * (1 - overlap)))
-    return [(r, c) for r in range(0, img_h - patch_size + 1, stride)
-                   for c in range(0, img_w - patch_size + 1, stride)]
+    def get_image(self, zip_path, zip_info):
+        if zip_path in self.cache:
+            img = self.cache.pop(zip_path)
+            self.cache[zip_path] = img  # Mark as recently used.
+            return img
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                with zf.open(zip_info["jpeg_file"]) as f:
+                    img = Image.open(f).convert("RGB")
+                    image = np.array(img)
+            self.cache[zip_path] = image
+            if len(self.cache) > self.max_size:
+                self.cache.popitem(last=False)
+            return image
+        except Exception as e:
+            print(f"[ERROR] Loading JPEG from {zip_path}: {e}")
+            raise
 
-def save_patch(patch, poly_idx, row, col, out_dir, affine=None, raster=None):
-    """Save the patch as PNG or GeoTIFF."""
-    ext = "png" if SAVE_AS_PNG else "tif"
-    fname = f"patch_{poly_idx}_{row}_{col}.{ext}"
-    fpath = os.path.join(out_dir, fname)
-    try:
-        if SAVE_AS_PNG:
-            if patch.shape[0] < 3:
-                return 0
-            rgb = np.transpose(patch[:3, :, :], (1, 2, 0))
-            Image.fromarray(rgb).save(fpath)
-        else:
-            trans = rasterio.windows.transform(Window(col, row, PATCH_SIZE, PATCH_SIZE), affine)
-            with rasterio.open(
-                fpath,
-                "w",
-                driver="GTiff",
-                height=patch.shape[1],
-                width=patch.shape[2],
-                count=patch.shape[0],
-                dtype=patch.dtype,
-                crs=raster.crs,
-                transform=trans,
-            ) as dst:
-                dst.write(patch)
-    except Exception as e:
-        print(f"[ERROR] Saving patch '{fname}': {e}")
-        return 0
-    return 1
-
-
-def is_patch_inside(integral, r, c, patch_size):
-    r1, c1 = r, c
-    r2, c2 = r + patch_size - 1, c + patch_size - 1
-    total = int(integral[r2, c2])
-    if r1 > 0:
-        total -= int(integral[r1 - 1, c2])
-    if c1 > 0:
-        total -= int(integral[r2, c1 - 1])
-    if r1 > 0 and c1 > 0:
-        total += int(integral[r1 - 1, c1 - 1])
-    return total == patch_size * patch_size
-
-
-def generate_patches_from_array(img_array, affine, polygon_geom, out_dir, poly_idx, simulate=False):
+class PatchGenerator:
+    """Generates patches from an image array given a polygon geometry.
+       Caches per-band normalization stats.
     """
-    Generate patches from img_array that fall within polygon_geom.
-    If simulate=True, only count the patches without writing files.
-    """
-    patches_created = 0
-    img_h, img_w = img_array.shape[1:3]
+    def __init__(self, patch_size, overlap, nodata, save_as_png, patch_limit):
+        self.patch_size = patch_size
+        self.overlap = overlap
+        self.nodata = nodata
+        self.save_as_png = save_as_png
+        self.patch_limit = patch_limit
+        self.norm_stats_cache = {}  # key: image_id, value: (band_mins, band_maxs)
 
-    # Compute per-band min and max for normalization.
-    if SAVE_AS_PNG:
-        band_mins, band_maxs = [], []
-        for i in range(img_array.shape[0]):
-            band = img_array[i]
-            valid_pixels = band[band != NODATA]
-            if valid_pixels.size == 0:
-                print(f"[WARN] Polygon {poly_idx}: No valid data in band {i}.")
-                raise ValueError(f"No valid data in band {i}")
-            band_mins.append(valid_pixels.min())
-            band_maxs.append(valid_pixels.max())
+    def save_patch(self, patch, poly_idx, row, col, out_dir, affine):
+        os.makedirs(out_dir, exist_ok=True)
+        ext = "png" if self.save_as_png else "tif"
+        fname = f"patch_{poly_idx}_{row}_{col}.{ext}"
+        fpath = os.path.join(out_dir, fname)
+        try:
+            if self.save_as_png:
+                if patch.shape[0] < 3:
+                    return 0
+                rgb = np.transpose(patch[:3, :, :], (1, 2, 0))
+                Image.fromarray(rgb).save(fpath)
+            else:
+                trans = rasterio.windows.transform(Window(col, row, self.patch_size, self.patch_size), affine)
+                with rasterio.open(
+                    fpath,
+                    "w",
+                    driver="GTiff",
+                    height=patch.shape[1],
+                    width=patch.shape[2],
+                    count=patch.shape[0],
+                    dtype=patch.dtype,
+                    transform=trans,
+                ) as dst:
+                    dst.write(patch)
+        except Exception as e:
+            print(f"[ERROR] Saving patch '{fname}': {e}")
+            return 0
+        return 1
 
-    try:
-        mask_img = rasterio.features.geometry_mask(
-            [polygon_geom],
-            out_shape=(img_h, img_w),
-            transform=affine,
-            invert=True,
-        )
-    except Exception as e:
-        print(f"[ERROR] Creating geometry mask for polygon {poly_idx}: {e}")
+    def normalize_patch(self, patch, band_mins, band_maxs):
+        band_mins = np.array(band_mins)[:, None, None]
+        band_maxs = np.array(band_maxs)[:, None, None]
+        diff = band_maxs - band_mins
+        diff[diff == 0] = 1
+        return ((patch - band_mins) / diff * 255).clip(0, 255).astype(np.uint8)
+
+    def generate_patches_sliding_window(self, img_array, affine, polygon, out_dir, poly_idx, image_id=None):
+        patches_created = 0
+        img_h, img_w = img_array.shape[1:3]
+
+        # Convert polygon bounds (map coordinates) to pixel coordinates.
+        inv_affine = ~affine
+        (px_min, py_min) = inv_affine * (polygon.bounds[0], polygon.bounds[1])
+        (px_max, py_max) = inv_affine * (polygon.bounds[2], polygon.bounds[3])
+        row_min = int(np.floor(min(py_min, py_max)))
+        row_max = int(np.ceil(max(py_min, py_max)))
+        col_min = int(np.floor(min(px_min, px_max)))
+        col_max = int(np.ceil(max(px_min, px_max)))
+        # Constrain to image bounds.
+        row_min = max(0, row_min)
+        col_min = max(0, col_min)
+        row_max = min(img_h - self.patch_size, row_max)
+        col_max = min(img_w - self.patch_size, col_max)
+
+        stride = max(1, int(self.patch_size * (1 - self.overlap)))
+        prepared_poly = prep(polygon)
+        # Cache normalization stats if needed.
+        if self.save_as_png:
+            if image_id is not None and image_id in self.norm_stats_cache:
+                band_mins, band_maxs = self.norm_stats_cache[image_id]
+            else:
+                band_mins, band_maxs = [], []
+                for i in range(img_array.shape[0]):
+                    band = img_array[i]
+                    valid = band[band != self.nodata]
+                    if valid.size == 0:
+                        raise ValueError(f"No valid data in band {i} for polygon {poly_idx}")
+                    band_mins.append(valid.min())
+                    band_maxs.append(valid.max())
+                if image_id is not None:
+                    self.norm_stats_cache[image_id] = (band_mins, band_maxs)
+
+        for r in tqdm(range(row_min, row_max + 1, stride), desc=f"Poly {poly_idx}", leave=False):
+            for c in range(col_min, col_max + 1, stride):
+                # Compute candidate window's map coordinates.
+                (mx1, my1) = affine * (c, r)
+                (mx2, my2) = affine * (c + self.patch_size, r + self.patch_size)
+                candidate_box = box(min(mx1, mx2), min(my1, my2), max(mx1, mx2), max(my1, my2))
+                # Ensure the patch fully fits within the polygon.
+                if not prepared_poly.contains(candidate_box):
+                    continue
+
+                patch = img_array[:, r:r+self.patch_size, c:c+self.patch_size]
+                # Skip patch if any band has zero range (flat image)
+                if np.any(np.ptp(patch, axis=(1, 2)) == 0):
+                    continue
+
+                final_patch = self.normalize_patch(patch, band_mins, band_maxs) if self.save_as_png else patch
+                saved = self.save_patch(final_patch, poly_idx, r, c, out_dir, affine)
+                patches_created += saved
+                if self.patch_limit != 0 and (get_cached_folder_patch_count(out_dir) + patches_created >= self.patch_limit):
+                    print(f"[INFO] Folder {out_folder} reached patch limit ({self.patch_limit}).")
+                    return patches_created
         return patches_created
 
-    # Compute the integral image (using uint64 to avoid overflow)
-    mask_int = mask_img.astype(np.uint64).cumsum(axis=0).cumsum(axis=1)
-    coords = make_patch_coords(img_h, img_w, PATCH_SIZE, OVERLAP_FACTOR)
-    pbar = tqdm(coords, desc=f"Poly {poly_idx} | Patches: {patches_created}", leave=False)
-    for r, c in pbar:
-        if get_cached_folder_patch_count(out_dir) + patches_created >= PATCH_LIMIT:
-            print(f"[INFO] Subfolder {out_dir} reached patch limit ({PATCH_LIMIT}). Skipping further patches.")
-            break
-
-        if not is_patch_inside(mask_int, r, c, PATCH_SIZE):
-            continue
-
-        patch = img_array[:, r:r+PATCH_SIZE, c:c+PATCH_SIZE]
-        # Skip if any band's range is zero (i.e. region is uniform)
-        if np.any(np.ptp(patch, axis=(1, 2)) == 0):
-            continue
-        if EXCLUDE_NODATA_PATCHES and np.any(patch == NODATA):
-            continue
-
-        if simulate:
-            patches_created += 1
-        else:
-            final_patch = normalize_patch(patch, band_mins, band_maxs) if SAVE_AS_PNG else patch
-            saved = save_patch(final_patch, poly_idx, r, c, out_dir, affine)
-            if saved:
-                patches_created += saved
-                pbar.set_description(f"Poly {poly_idx} | Patches: {patches_created}")
-
-    return patches_created
-
 def compute_image_bbox(world_params, img_w, img_h):
-    """
-    Compute the image bounding box from world file parameters.
-    Adjust based on the sign of the y-scale (p_y).
-    """
     p_x, p_y, c_x, c_y = world_params
-    west = c_x - p_x / 2
+    west = c_x - p_x/2
     east = west + p_x * img_w
     if p_y < 0:
-        north = c_y - p_y / 2
+        north = c_y - p_y/2
         south = north + p_y * img_h
     else:
-        south = c_y - p_y / 2
+        south = c_y - p_y/2
         north = south + p_y * img_h
     return box(west, south, east, north)
 
 def extract_zip_info(zip_path, target_crs):
-    """Extract image information and compute its bounding box from a zip file."""
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
             files = zf.namelist()
@@ -209,132 +213,90 @@ def extract_zip_info(zip_path, target_crs):
                     img_w, img_h = img.size
             bbox = compute_image_bbox(world_params, img_w, img_h)
             bbox = gpd.GeoSeries([bbox], crs=target_crs).iloc[0]
-            return {"zip_path": zip_path, "jpeg_file": jpeg_file,
-                    "world_params": world_params, "bbox": bbox}
+            return {"zip_path": zip_path, "jpeg_file": jpeg_file, "world_params": world_params, "bbox": bbox}
     except Exception as e:
         print(f"[ERROR] Extracting zip info from {zip_path}: {e}")
         raise
 
 def get_affine_from_world(world_params):
-    """Compute an affine transform from the world file parameters."""
     p_x, p_y, c_x, c_y = world_params
-    west = c_x - p_x / 2
-    north = c_y - p_y / 2 if p_y < 0 else c_y + p_y / 2
+    west = c_x - p_x/2
+    north = c_y - p_y/2 if p_y < 0 else c_y + p_y/2
     return from_origin(west, north, p_x, -abs(p_y))
 
-def load_jpeg_from_zip(zip_info):
-    """Load the JPEG image from a zip file and return it as a NumPy array."""
-    try:
-        with zipfile.ZipFile(zip_info["zip_path"], "r") as zf:
-            with zf.open(zip_info["jpeg_file"]) as f:
-                img = Image.open(f).convert("RGB")
-                return np.array(img)
-    except Exception as e:
-        print(f"[ERROR] Loading JPEG from {zip_info['zip_path']}: {e}")
-        raise
-
-def process_zip_mode(target_crs, gdf):
-    """Process polygons that pass all filters and extract patches from intersecting zips."""
-    # --- Preload zip file information ---
-    zip_infos = []
-    for fname in os.listdir(ZIP_FOLDER):
-        if fname.lower().endswith(".zip"):
-            zip_path = os.path.join(ZIP_FOLDER, fname)
-            try:
-                info = extract_zip_info(zip_path, target_crs)
-                zip_infos.append(info)
-            except Exception as e:
-                print(f"[WARN] Skipping zip {fname} due to error: {e}")
-                continue
-
-    # --- Spatial Pre-filter: Only process polygons that intersect any zip file bbox ---
+def prefilter_polygons(gdf, zip_infos):
     zip_bboxes = [zi["bbox"] for zi in zip_infos if "bbox" in zi]
     if zip_bboxes:
         union_bbox = zip_bboxes[0]
         for bbox in zip_bboxes[1:]:
             union_bbox = union_bbox.union(bbox)
-        filtered_gdf = gdf[gdf.intersects(union_bbox)]
-        print(f"[INFO] Processing {len(filtered_gdf)} out of {len(gdf)} polygons after spatial filtering.")
-    else:
-        filtered_gdf = gdf
+        return gdf[gdf.intersects(union_bbox)]
+    return gdf
 
-    total = 0
-    for poly_idx, poly in enumerate(filtered_gdf.itertuples(), start=1):
+def main():
+    start_time = time.time()
+    print(f"[INFO] Loading shapefile {SHAPE_FILE}...")
+    gdf = gpd.read_file(SHAPE_FILE)
+    if gdf.crs is None or gdf.crs.to_string() != TARGET_CRS:
+        gdf = gdf.to_crs(TARGET_CRS)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    zip_infos = []
+    for fname in os.listdir(ZIP_FOLDER):
+        if fname.lower().endswith(".zip"):
+            zip_path = os.path.join(ZIP_FOLDER, fname)
+            try:
+                info = extract_zip_info(zip_path, TARGET_CRS)
+                zip_infos.append(info)
+            except Exception as e:
+                print(f"[WARN] Skipping zip {fname}: {e}")
+                continue
+
+    gdf_filtered = prefilter_polygons(gdf, zip_infos)
+    print(f"[INFO] Processing {len(gdf_filtered)} out of {len(gdf)} polygons after filtering.")
+
+    cache = ZipImageCache(max_size=MAX_ZIP_CACHE_SIZE)
+    patch_gen = PatchGenerator(PATCH_SIZE, OVERLAP_FACTOR, NODATA, SAVE_AS_PNG, PATCH_LIMIT)
+
+    total_patches = 0
+    for poly_idx, poly in enumerate(tqdm(gdf_filtered.itertuples(), desc="Polygons"), start=1):
         spt_value = getattr(poly, "SPT", None)
-        if spt_value is None or (isinstance(spt_value, str) and spt_value.strip() == ""):
-            print(f"[INFO] Polygon {poly_idx} rejected: SPT value is empty or missing.")
+        if not spt_value or (isinstance(spt_value, str) and not spt_value.strip()):
+            print(f"[INFO] Polygon {poly_idx} rejected: Empty SPT value.")
             continue
-        if (any(ch in spt_value for ch in EXCLUSION_CHARS) or 
-            any(substr in spt_value for substr in EXCLUDED_SUBSTRINGS)):
+        if any(ch in spt_value for ch in EXCLUSION_CHARS) or any(substr in spt_value for substr in EXCLUDED_SUBSTRINGS):
             print(f"[INFO] Polygon {poly_idx} rejected: SPT value '{spt_value}' hit exclusion filter.")
             continue
         if not poly.geometry or poly.geometry.is_empty:
-            print(f"[INFO] Polygon {poly_idx} rejected: Geometry is empty or invalid.")
+            print(f"[INFO] Polygon {poly_idx} rejected: Invalid geometry.")
             continue
 
-        poly_geom = poly.geometry
-        relevant_zips = [zi for zi in zip_infos if zi["bbox"].intersects(poly_geom)]
+        poly_bounds = poly.geometry.bounds
+        relevant_zips = [zi for zi in zip_infos if box(*zi["bbox"].bounds).intersects(box(*poly_bounds))]
         if not relevant_zips:
-            print(f"[INFO] Polygon {poly_idx} rejected: No intersecting zip files for SPT '{spt_value}'.")
+            print(f"[INFO] Polygon {poly_idx} rejected: No intersecting ZIP files.")
             continue
 
-        # --- Quick Geometric Check ---
-        # Instead of a full simulation, use the intersection area.
-        potential = False
-        for zinfo in relevant_zips:
-            world_params = zinfo["world_params"]
-            pixel_area = abs(world_params[0] * world_params[1])
-            patch_area_map = PATCH_SIZE**2 * pixel_area
-            if poly_geom.intersection(zinfo["bbox"]).area >= patch_area_map:
-                potential = True
-                break
-        if not potential:
-            print(f"[INFO] Polygon {poly_idx} for SPT '{spt_value}' has too small an intersection area. Skipping folder creation.")
-            continue
+        out_folder = os.path.join(OUTPUT_DIR, str(spt_value))
+        os.makedirs(out_folder, exist_ok=True)
+        if out_folder not in patch_counts:
+            patch_counts[out_folder] = 0
 
-        # --- Actual Patch Generation ---
-        spt_folder = os.path.join(OUTPUT_DIR, str(spt_value))
-        if not os.path.exists(spt_folder):
-            os.makedirs(spt_folder, exist_ok=True)
-            print(f"[INFO] Created folder for SPT '{spt_value}' at {spt_folder}")
-            patch_counts[spt_folder] = 0
-
-        for zinfo in relevant_zips:
+        poly_patches = 0
+        for zi in relevant_zips:
             try:
-                img_arr = load_jpeg_from_zip(zinfo)
-                affine = get_affine_from_world(zinfo["world_params"])
-                standardized_img = np.transpose(img_arr, (2, 0, 1))
-                patches = generate_patches_from_array(standardized_img, affine, poly_geom, spt_folder, poly_idx, simulate=False)
-                if patches > 0:
-                    print(f"[INFO] Polygon {poly_idx} for SPT '{spt_value}' produced {patches} patches.")
-                update_patch_count(spt_folder, patches)
-                total += patches
+                img_arr = cache.get_image(zi["zip_path"], zi)
+                affine = get_affine_from_world(zi["world_params"])
+                img_arr = np.transpose(img_arr, (2, 0, 1))
+                patches = patch_gen.generate_patches_sliding_window(img_arr, affine, poly.geometry, out_folder, poly_idx, image_id=zi["zip_path"])
+                poly_patches += patches
             except Exception as e:
-                print(f"[ERROR] Processing zip {zinfo['zip_path']} for polygon {poly_idx}: {e}")
+                print(f"[ERROR] Processing zip {zi['zip_path']} for polygon {poly_idx}: {e}")
                 continue
+        total_patches += poly_patches
 
-    print(f"[INFO] Total patches produced: {total}")
-
-def cleanup_empty_folders(base_folder):
-    """Remove any empty folders within base_folder."""
-    for folder in os.listdir(base_folder):
-        folder_path = os.path.join(base_folder, folder)
-        if os.path.isdir(folder_path) and not os.listdir(folder_path):
-            os.rmdir(folder_path)
-            print(f"[INFO] Removed empty folder: {folder_path}")
-
-def main():
-    try:
-        start_time = time.time()
-        print(f"[INFO] Loading shapefile {SHAPE_FILE}...")
-        gdf = gpd.read_file(SHAPE_FILE)
-        target_crs = gdf.crs
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
-        process_zip_mode(target_crs, gdf)
-        cleanup_empty_folders(OUTPUT_DIR)
-        print(f"[INFO] Processing completed in {time.time() - start_time:.2f} seconds.")
-    except Exception as err:
-        print(f"[ERROR] in main: {err}")
+    print(f"[INFO] Total patches produced: {total_patches}")
+    print(f"[INFO] Processing completed in {time.time() - start_time:.2f} seconds.")
 
 if __name__ == "__main__":
     main()
