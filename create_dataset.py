@@ -21,11 +21,11 @@ Image.MAX_IMAGE_PIXELS = None
 # --- Configuration ---
 ZIP_FOLDER = "/mnt/Gabriel/Ortofoto"
 SHAPE_FILE = f"{ZIP_FOLDER}/SPT_2023/F_A_SPT_2023.shp"
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPTDataset256"
-PATCH_SIZE = 256
+OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPTDataset"
+PATCH_SIZE = 128
 OVERLAP_FACTOR = 0.5
 
-PATCH_LIMIT = 300  # Limit per SPT folder.
+PATCH_LIMIT = None
 SAVE_AS_PNG = True
 EXCLUDE_NODATA_PATCHES = True
 NODATA = 0
