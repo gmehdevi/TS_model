@@ -1,0 +1,16 @@
+rasterio==1.4.3
+geopandas==1.0.1
+numpy==2.2.4
+shapely==2.0.7
+Pillow==11.1.0
+matplotlib==3.10.1
+tqdm==4.67.1
+scikit-learn==1.6.1
+seaborn==0.13.2
+torch>=1.7.0
+torchvision>=0.8.0
+torchinfo==1.8.0
+pyproj==3.7.1
+proj==0.2.0
+opencv-python==4.11.0.86
+packaging==24.2
