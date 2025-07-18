@@ -23,12 +23,12 @@ RASTER_FILE = None                         # e.g., "/mnt/Gabriel/Ortofoto/vls_al
 SAVE_AS_PNG = True
 PATCH_LIMIT = 10000
 
-SHAPE_FILE = "/mnt/Gabriel/Ortofoto//SPT_2023/F_A_SPT_2023.shp"
+SHAPE_FILE = "/mnt/Gabriel/Ortofoto/SPT_2023/F_A_SPT_2023.shp"
 GEOJSON_FILE = f"{SHAPE_FILE.removesuffix('.shp')}.geojson"
 # Note: OUTPUT_DIR here is just a default; each configuration later will override it.
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDs/Only1"
+OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDs/C1"
 
-PATCH_SIZE = 128
+PATCH_SIZE = 256
 OVERLAP_FACTOR = 0.5    
 EXCLUDE_NODATA_PATCHES = True
 NODATA = 0
@@ -53,62 +53,42 @@ def main():
     # Each configuration is a dictionary with a property filter and an output directory.
     configurations_redo = [
         {"property_filter": [["SPT", "==", "C1"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/Only1"},
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C1"},
+         {"property_filter": [["SPT", "==", "C1e"]],
+          "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C1e"},
+         {"property_filter": [["SPT", "==", "C2"]],
+          "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C2"},
+        {"property_filter": [["SPT", "==", "C2e"]],
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C2e"},
+        {"property_filter": [["SPT", "==", "C3"]],
+            "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C3"},
+        {"property_filter": [["SPT", "==", "C3e"]],
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C3e"},
         {"property_filter": [["SPT", "==", "C4"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/Only4"},
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C4"},
+        {"property_filter": [["SPT", "==", "C4k"]],
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C4k"},
+         {"property_filter": [["SPT", "==", "C4x"]],
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C4x"},
         {"property_filter": [["SPT", "==", "C5"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/Only5"},
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C5"},
+        {"property_filter": [["SPT", "==", "C5e"]],
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C5e"},
         {"property_filter": [["SPT", "==", "C6"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/Only6"},
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C6"},
         {"property_filter": [["SPT", "==", "C7"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/Only7"},
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C7"},
+        {"property_filter": [["SPT", "==", "C7e"]],
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C7e"},
         {"property_filter": [["SPT", "==", "C8"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/Only8"},
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C8"},
+        {"property_filter": [["SPT", "==", "C9"]],
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C9"},
+         {"property_filter": [["SPT", "==", "C9e"]],
+          "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C9e"},
         {"property_filter": [["SPT", "==", "C9x"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/Only9x"},
-        {"property_filter": [["SPT", "not like", "1"],
-                             ["SPT", "not like", "4"],
-                             ["SPT", "not like", "5"],
-                             ["SPT", "not like", "6"],
-                             ["SPT", "not like", "7"],
-                             ["SPT", "not like", "8"],
-                             ["SPT", "not like", "9x"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/Other"}
+         "output_dir": "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/C/C9x"},
     ]
-    # New config for mixed distributions
-    configurations_Like = [
-        {"property_filter": [["SPT", "like", "C1"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/LikeDs/LikeC1"},
-        {"property_filter": [["SPT", "like", "C4"]],
-          "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/LikeDs/LikeC4"},
-        {"property_filter": [["SPT", "like", "C5"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/LikeDs/LikeC5"},
-        {"property_filter": [["SPT", "like", "C6"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/LikeDs/LikeC6"},
-        {"property_filter": [["SPT", "like", "C7"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/LikeDs/LikeC7"},
-        {"property_filter": [["SPT", "like", "C8"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/LikeDs/LikeC8"},
-        {"property_filter": [["SPT", "like", "C9x"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/LikeDs/LikeC9x"},
-        {"property_filter": [["SPT", "not like", "1"],
-                             ["SPT", "not like", "4"],
-                             ["SPT", "not like", "5"],
-                             ["SPT", "not like", "6"],
-                             ["SPT", "not like", "7"],
-                             ["SPT", "not like", "8"],
-                             ["SPT", "not like", "9x"]],
-         "output_dir": "/mnt/Gabriel/Ortofoto/patches_UHUL/LikeDs/Other"}
-    ]
-    # New config for combinations of similar species
-    # combines the following using == C
-    # The following combinations are used:
-    # C1 == C4 == C5
-    # C6 == C7 == C8
-    # C9x == C1 == C4 == C5
-
-
-
 
 
     # Load the shapefile (or GeoJSON if conversion is needed).
@@ -122,7 +102,7 @@ def main():
         gdf = gpd.read_file(args.shape_file)
 
     # For each configuration, filter polygons and call dataset creation.
-    for config in configurations_Like:
+    for config in configurations_redo:
         prop_filter = config["property_filter"]
         output_dir = config["output_dir"]
         print(f"\nProcessing configuration: Filter: {prop_filter} -> Output Dir: {output_dir}")

@@ -307,7 +307,7 @@ def main():
             transforms.Lambda(lambda img: random_resize_and_pad(img, target_size=image_size, scale_range=(0.8, 1.0))),
             transforms.RandomHorizontalFlip(),
             transforms.RandomVerticalFlip(),
-            transforms.ColorJitter(brightness=0.1, contrast=0.1, saturation=0.1, hue=0.05),
+            transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1),
             transforms.GaussianBlur(kernel_size=3, sigma=0.1),
             transforms.RandomRotation(degrees=10),
             transforms.ToTensor(),
@@ -322,7 +322,7 @@ def main():
         train_transforms = transforms.Compose([
             transforms.RandomHorizontalFlip(),
             transforms.RandomVerticalFlip(),
-            transforms.ColorJitter(brightness=0.1, contrast=0.1, saturation=0.1, hue=0.05),
+            transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1),
             transforms.GaussianBlur(kernel_size=3, sigma=0.1),
             # transforms.RandomRotation(degrees=180),
             transforms.ToTensor(),

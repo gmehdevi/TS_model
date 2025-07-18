@@ -34,7 +34,7 @@ OVERLAP_FACTOR = 0.5
 EXCLUDE_NODATA_PATCHES = True
 NODATA = 0
 
-PROPERTY_FILTER = [["SPT", "like", "C1"], ["SPT", "!=", "C1"]]
+PROPERTY_FILTER = [["SPT", "like", "C1"]]
 
 # : n corresponds to the number of 128x128 patches that were obtained by an exact match of C followed by the SPT code of the category within current dataset resources.
 

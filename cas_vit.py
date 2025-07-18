@@ -87,7 +87,7 @@ class CASViT(nn.Module):
       - mlp_ratio: expansion ratio in the MLP block
       - drop_rate: dropout probability in the MLP block
     """
-    def __init__(self, input_shape, num_classes, variant="CAS-ViT-M", mlp_ratio=4, drop_rate=0.1):
+    def __init__(self, input_shape, num_classes, variant="CAS-ViT-T", mlp_ratio=4, drop_rate=0.1):
         super(CASViT, self).__init__()
         variants = {
             "CAS-ViT-XS": {"blocks": [2, 2, 4, 2], "channels": [48, 56, 112, 220]},
@@ -139,7 +139,3 @@ class CASViT(nn.Module):
         logits = self.classifier(x)
         return logits
 
-
-def build_cas_vit(input_shape, num_classes, variant="CAS-ViT-T", mlp_ratio=4, drop_rate=0.1):
-    model = CASViT(input_shape, num_classes, variant, mlp_ratio, drop_rate)
-    return model

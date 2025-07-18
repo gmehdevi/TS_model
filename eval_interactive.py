@@ -1,219 +1,204 @@
 #!/usr/bin/env python3
 import argparse
 import os
+import sys
+import logging
+import configparser
 from collections import OrderedDict
 
 import torch
 import torch.nn.functional as F
-import torchvision.transforms as transforms
-from PIL import Image
+from torchvision import transforms
+from PIL import Image, ImageOps
 import matplotlib.pyplot as plt
-import numpy as np
 from matplotlib.widgets import Slider
+import numpy as np
 
 from models import build_ENetB0, build_MNv2, build_ResNet50, build_MNv3
 from cas_vit import build_cas_vit
 
-import sys
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s %(message)s',
+    datefmt='%H:%M',
+)
 
-DEFAULT_CHECKPOINT = "TS_model/SpeciesDistributionTemp512.pth"
+DEFAULT_CHECKPOINT   = "SpeciesDistributionTemp128.pth"
 DEFAULT_IMAGE_FOLDER = "/mnt/Gabriel/Ortofoto/vls_test_patches"
-# DEFAULT_IMAGE_FOLDER = "/mnt/Gabriel/Ortofoto/patches_UHUL/NewDsRedo/validation"
-DEFAULT_IMAGE_SIZE = 256
+DEFAULT_CONFIG       = "config.ini"
 
-def build_model(model_type, input_shape, num_classes, fine_tune=False,
-                variable_input=False, variant=None, **kwargs):
+def load_config(path):
+    cfg = configparser.ConfigParser()
+    read = cfg.read(path)
+    if not read:
+        logging.warning("Config file %r not found, relying on defaults.", path)
+    return cfg
+
+def resize_and_pad(img: Image.Image, target_size: int) -> Image.Image:
+    w, h = img.size
+    scale = target_size / max(w, h)
+    nw, nh = int(w * scale), int(h * scale)
+    try:
+        resample = Image.Resampling.LANCZOS
+    except AttributeError:
+        resample = Image.LANCZOS
+    img = img.resize((nw, nh), resample)
+    pad_w, pad_h = target_size - nw, target_size - nh
+    padding = (pad_w // 2, pad_h // 2, pad_w - pad_w // 2, pad_h - pad_h // 2)
+    return ImageOps.expand(img, padding)
+
+def build_model(model_type, input_shape, num_classes, fine_tune=False, variable_input=False, variant=None, **kw):
+    logging.info("Building model %s", model_type)
     if model_type == "CAS-ViT":
-        variant = variant or "CAS-ViT-T"
-        return build_cas_vit(input_shape, num_classes, variant=variant)
-    elif model_type == "MNv2":
-        return build_MNv2(num_classes, input_shape=input_shape[1:], variable_input=variable_input,
-                          fine_tune=fine_tune, **kwargs)
-    elif model_type == "EfficientNetB0":
-        return build_ENetB0(num_classes, fine_tune=fine_tune, **kwargs)
-    elif model_type == "ResNet50":
-        return build_ResNet50(num_classes, fine_tune=fine_tune, **kwargs)
-    elif model_type == "MNv3":
-        return build_MNv3(num_classes, fine_tune=fine_tune, **kwargs)
-    else:
-        raise ValueError(f"Unknown model_type: {model_type}")
+        return build_cas_vit(input_shape, num_classes, variant=variant or "CAS-ViT-T")
+    if model_type == "MNv2":
+        return build_MNv2(num_classes, input_shape=input_shape[1:], variable_input=variable_input, fine_tune=fine_tune, **kw)
+    if model_type == "EfficientNetB0":
+        return build_ENetB0(num_classes, fine_tune=fine_tune, **kw)
+    if model_type == "ResNet50":
+        return build_ResNet50(num_classes, fine_tune=fine_tune, **kw)
+    if model_type == "MNv3":
+        return build_MNv3(num_classes, fine_tune=fine_tune, **kw)
+    raise ValueError(f"Unknown model_type {model_type!r}")
 
-def load_checkpoint(checkpoint_path, device):
-    checkpoint = torch.load(checkpoint_path, map_location=device)
-    return checkpoint
-
-def preprocess_image(image_path, image_size):
-    """
-    Load an image from disk, convert to RGB, resize to image_size x image_size,
-    and then convert to tensor and normalize with mean=0.5, std=0.5.
-    """
-    image = Image.open(image_path).convert('RGB')
-    image = image.resize((image_size, image_size))
-    
-    # Apply the transform which only does the normalization inside Compose
-    transform = transforms.Compose([
+def get_eval_transforms(image_size: int):
+    return transforms.Compose([
+        transforms.Lambda(lambda img: resize_and_pad(img, target_size=image_size)),
         transforms.ToTensor(),
-        transforms.Normalize([0.5]*3, [0.5]*3)  # Normalization after converting to tensor
+        transforms.Normalize(mean=[0.5,0.5,0.5], std=[0.5,0.5,0.5]),
     ])
-    
-    return transform(image)
 
-def get_image_files(folder, extensions=('jpg', 'jpeg', 'png', 'tif', 'tiff')):
-    files = [os.path.join(folder, f) for f in os.listdir(folder)
-             if f.lower().endswith(extensions)]
-    files.sort()
-    return files
+def get_image_files(folder, exts=('jpg','jpeg','png','tif','tiff')):
+    imgs = [os.path.join(folder,f)
+            for f in os.listdir(folder)
+            if f.lower().endswith(exts)]
+    imgs.sort()
+    return imgs
 
-# Global variables to store the current raw logits and temperature
-current_logits = None
-current_temperature = 1.0
-
-def display_image(label_idx, img_idx, model, images_labeled, index_to_label,
-                  image_size, class_names, ax_img, ax_bar, slider):
-    global current_logits, current_temperature
-    folder = index_to_label[label_idx]
-    images = images_labeled[folder]
+def display_image(cls_idx, img_idx, model, data_map, idx2cls, transforms_val,
+                  class_names, ax_img, ax_bar, slider, device):
+    folder = idx2cls[cls_idx]
+    images = data_map[folder]
     img_idx = img_idx % len(images)
-    image_path = images[img_idx]
+    path = images[img_idx]
+
+    pil = Image.open(path).convert('RGB')
+    inp = transforms_val(pil).unsqueeze(0).to(device)
+
+    with torch.no_grad():
+        logits = model(inp)
+    probs = F.softmax(logits / slider.val, dim=1)[0].cpu().numpy()
 
     ax_img.clear()
-    ax_bar.clear()
-
-    image_tensor = preprocess_image(image_path, image_size)
-    input_tensor = image_tensor.unsqueeze(0).to(device)
-
-    # Store raw logits for temperature scaling
-    with torch.no_grad():
-        current_logits = model(input_tensor)  # raw logits
-    current_temperature = slider.val
-    probabilities = F.softmax(current_logits / current_temperature, dim=1).cpu().numpy()[0]
-
-    # Display the image.
-    img = np.array(Image.open(image_path).convert('RGB'))
-    ax_img.imshow(img)
+    ax_img.imshow(pil)
+    ax_img.set_title(f"{folder} ▶ {class_names[probs.argmax()]}")
     ax_img.axis('off')
-    predicted_label = class_names[np.argmax(probabilities)]
-    ax_img.set_title(f"{os.path.basename(image_path)} - Predicted: {predicted_label}")
 
-    # Plot softmax probabilities.
-    bars = ax_bar.bar(class_names, probabilities, color='skyblue')
-    ax_bar.set_ylim([0, 1])
-    ax_bar.set_ylabel('Probability')
-    ax_bar.set_title('Softmax Output')
-    for i, p in enumerate(probabilities):
-        ax_bar.text(i, p, f"{p:.2f}", ha='center', va='bottom')
-
-    plt.suptitle(f"Class: {folder} - Image {img_idx+1}/{len(images)}", fontsize=16)
+    ax_bar.clear()
+    bars = ax_bar.bar(class_names, probs)
+    ax_bar.set_ylim(0,1)
+    ax_bar.set_ylabel("P")
+    ax_bar.set_xticks(range(len(class_names)))
+    ax_bar.set_xticklabels(class_names, rotation=45, ha='right')
+    for i,p in enumerate(probs):
+        ax_bar.text(i, p+0.02, f"{p:.2f}", ha='center')
+    plt.suptitle(f"{folder}: image {img_idx+1}/{len(images)}")
     plt.draw()
+
     return img_idx
 
-def update_temperature(val, ax_bar, slider):
-    """Callback for slider update. Recalculate probabilities using the new temperature."""
-    global current_logits
-    if current_logits is not None:
-        new_temp = slider.val
-        probabilities = F.softmax(current_logits / new_temp, dim=1).cpu().numpy()[0]
-        ax_bar.clear()
-        bars = ax_bar.bar(class_names, probabilities, color='skyblue')
-        ax_bar.set_ylim([0, 1])
-        ax_bar.set_ylabel('Probability')
-        ax_bar.set_title('Softmax Output')
-        for i, p in enumerate(probabilities):
-            ax_bar.text(i, p, f"{p:.2f}", ha='center', va='bottom')
-        plt.draw()
+if __name__ == "__main__":
+    p = argparse.ArgumentParser("Interactive eval (fixed preprocessing)")
+    p.add_argument("--checkpoint",  "-l", default=DEFAULT_CHECKPOINT,   help=".pth checkpoint")
+    p.add_argument("--image_folder","-i", default=DEFAULT_IMAGE_FOLDER, help="root with class-subfolders")
+    p.add_argument("--config",      "-c", default=DEFAULT_CONFIG,       help="training config.ini")
+    args = p.parse_args()
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description="Interactive Evaluation Script")
-    parser.add_argument('--checkpoint', type=str, default=DEFAULT_CHECKPOINT,
-                        help="Path to model checkpoint (e.g. model.pth)")
-    parser.add_argument('--image_folder', type=str, default=DEFAULT_IMAGE_FOLDER,
-                        help="Folder containing images to evaluate")
-    parser.add_argument('--image_size', type=int, default=DEFAULT_IMAGE_SIZE,
-                        help="Image size for evaluation")
-    args = parser.parse_args()
+    # load config
+    cfg = load_config(args.config)
+    image_size = cfg.getint("DEFAULT","image_size", fallback=128)
 
+    # build transforms
+    val_tf = get_eval_transforms(image_size)
+
+    # device & model
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    checkpoint = load_checkpoint(args.checkpoint, device)
-    model_type = checkpoint.get("model_type", "CAS-ViT")
-    num_classes = checkpoint.get("num_classes", 2)
-    input_shape = checkpoint.get("input_shape", (3, args.image_size, args.image_size))
-    variant = checkpoint.get("variant", None)
-    image_size = input_shape[1] if isinstance(input_shape, (list, tuple)) else args.image_size
+    # ─── NEW: load checkpoint & strip prefixes ────────────────────────────────
+    ckpt = torch.load(args.checkpoint, map_location=device)
+    sd = ckpt.get("state_dict", ckpt)
+    new_sd = OrderedDict()
+    for k, v in sd.items():
+        # strip DataParallel "module." prefix if present
+        name = k
+        if name.startswith("module."):
+            name = name[len("module."):]
+        # strip our model wrapper "backbone." prefix if present
+        if name.startswith("backbone."):
+            name = name[len("backbone."):]
+        new_sd[name] = v
+    # ────────────────────────────────────────────────────────────────────────────
 
-    if "class_names" in checkpoint:
-        class_names = checkpoint["class_names"]
-    else:
-        class_names = [f"Class {i}" for i in range(num_classes)]
+    model_type   = ckpt.get("model_type","CAS-ViT")
+    num_classes  = ckpt.get("num_classes", len(ckpt.get("class_names",[])))
+    class_names  = ckpt.get("class_names",[f"cls{i}" for i in range(num_classes)])
+    input_shape  = ckpt.get("input_shape",(3,image_size,image_size))
+    variant      = ckpt.get("variant",None)
 
-    model = build_model(model_type, input_shape, num_classes, fine_tune=False, variant=variant)
-    state_dict = checkpoint["state_dict"]
-    new_state_dict = OrderedDict()
-    for k, v in state_dict.items():
-        new_key = k.replace("module.", "")
-        if new_key.startswith("backbone."):
-            new_key = new_key[len("backbone."):]
-        new_state_dict[new_key] = v
-    model.load_state_dict(new_state_dict)
-    model.to(device)
-    model.eval()
+    model = build_model(model_type, input_shape, num_classes, variant=variant)
+    model.load_state_dict(new_sd)   # now keys line up
+    model.to(device).eval()
 
-    # Build an OrderedDict mapping folder names to lists of image file paths.
-    images_labeled = OrderedDict()
-    for folder in os.listdir(args.image_folder):
-        folder_path = os.path.join(args.image_folder, folder)
-        if os.path.isdir(folder_path):
-            imgs = get_image_files(folder_path)
+    # gather images
+    data_map = OrderedDict()
+    for cls in sorted(os.listdir(args.image_folder)):
+        fp = os.path.join(args.image_folder, cls)
+        if os.path.isdir(fp):
+            imgs = get_image_files(fp)
             if imgs:
-                images_labeled[folder] = imgs
+                data_map[cls] = imgs
+    if not data_map:
+        logging.error("No images found under %s", args.image_folder)
+        sys.exit(1)
 
-    if not images_labeled:
-        print("No image files found in the provided folder.")
-        exit()
+    idx2cls = {i:cls for i,cls in enumerate(data_map.keys())}
 
-    # Create a mapping from index to folder name.
-    index_to_label = {i: label for i, label in enumerate(list(images_labeled.keys()))}
+    # setup figure
+    fig, (ax_img, ax_bar) = plt.subplots(1,2, figsize=(12,6))
+    plt.subplots_adjust(bottom=0.15)
+    s_ax = fig.add_axes([0.25,0.02,0.5,0.03])
+    slider = Slider(s_ax, "Temp", 0.5, 10.0, valinit=1.0)
 
-    # Set initial indices.
-    current_index = 0
-    current_class = 0
+    current_cls, current_idx = 0, 0
+    current_idx = display_image(
+        current_cls, current_idx, model, data_map, idx2cls,
+        val_tf, class_names, ax_img, ax_bar, slider, device
+    )
 
-    fig, (ax_img, ax_bar) = plt.subplots(1, 2, figsize=(12, 6))
-    plt.subplots_adjust(bottom=0.15)  # Leave space for slider
+    slider.on_changed(lambda v: display_image(
+        current_cls, current_idx, model, data_map, idx2cls,
+        val_tf, class_names, ax_img, ax_bar, slider, device
+    ))
 
-    # Create a slider for temperature.
-    slider_ax = fig.add_axes([0.25, 0.02, 0.50, 0.03])
-    temp_slider = Slider(slider_ax, 'Temperature', 0.5, 10.0, valinit=1.0)
+    def on_key(evt):
+        global current_cls, current_idx
+        folder = idx2cls[current_cls]
+        n = len(data_map[folder])
+        if evt.key == "up":
+            current_cls = (current_cls+1) % len(idx2cls)
+            current_idx = 0
+        elif evt.key == "down":
+            current_cls = (current_cls-1) % len(idx2cls)
+            current_idx = 0
+        elif evt.key == "left":
+            current_idx = (current_idx-1) % n
+        elif evt.key == "right":
+            current_idx = (current_idx+1) % n
+        current_idx = display_image(
+            current_cls, current_idx, model, data_map, idx2cls,
+            val_tf, class_names, ax_img, ax_bar, slider, device
+        )
 
-    # Initial display of image
-    current_index = display_image(current_class, current_index, model, images_labeled,
-                                  index_to_label, args.image_size, class_names, ax_img, ax_bar, temp_slider)
-
-    # Connect slider update callback.
-    temp_slider.on_changed(lambda val: update_temperature(val, ax_bar, temp_slider))
-
-    def on_key(event):
-        global current_index, current_class
-        folder = index_to_label[current_class]
-        num_images = len(images_labeled[folder])
-        if event.key == 'up':
-            current_class = (current_class + 1) % len(index_to_label)
-            current_index = 0
-        elif event.key == 'down':
-            current_class = (current_class - 1) % len(index_to_label)
-            current_index = 0
-        elif event.key == 'left':
-            current_index = (current_index - 1) % num_images
-        elif event.key == 'right':
-            current_index = (current_index + 1) % num_images
-        current_index = display_image(current_class, current_index, model, images_labeled,
-                                      index_to_label, args.image_size, class_names, ax_img, ax_bar, temp_slider)
-
-    fig.canvas.mpl_connect('key_press_event', on_key)
-
-    def on_close(event):
-        sys.exit(0)
-
-    fig.canvas.mpl_connect('close_event', on_close)
-
+    fig.canvas.mpl_connect("key_press_event", on_key)
+    fig.canvas.mpl_connect("close_event", lambda e: sys.exit(0))
     plt.show()

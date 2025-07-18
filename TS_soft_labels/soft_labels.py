@@ -7,8 +7,8 @@ import logging
 import numpy as np
 import collections
 
-ROOT_DIR = "/mnt/Gabriel/Ortofoto/SPTDataset256"
-OUTPUT_CSV = "/mnt/Gabriel/Ortofoto/distribution.csv"
+ROOT_DIR = "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/FinalSPTDataset256"
+OUTPUT_CSV = "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/distribution_FinalSPT_256.csv"
 
 EXCLUDE_SPECIES = []
 
@@ -28,43 +28,37 @@ DENSITY_MAPPING = {
 
 def parse_folder_name(folder_name, num_species, exclusions=None):
     """
-    Parses a folder name into a distribution vector of length num_species.
-    The folder name is expected to contain tokens such as 'D4' or 'P1e'.
-    Each token starts with a density letter (C, D, M, Z, P) followed by a species token.
-    For tokens where the species token matches an entry in SPECIES_ORDER or is a digit,
-    the corresponding index in the vector is assigned the baseline probability.
-    
-    A token is skipped if it is in the exclusions list.
-    
-    The resulting vector is then normalized so that its sum equals 1.
+    Parses a folder name into a normalized soft‐label distribution.
+    Each token is a density letter (C/D/M/Z/P) followed by a species code
+    (e.g. "7", "7e", "4k", etc).  We map that species code via SPECIES_ORDER.
     """
     if exclusions is None:
         exclusions = []
     distribution = np.zeros(num_species, dtype=np.float32)
+    # find all (density_letter, species_token) pairs
     tokens = re.findall(r"([CDMZP])([^\sCDMZP]+)", folder_name)
     for letter, token in tokens:
         token = token.strip()
-        # Skip token if it is in the exclusion list
         if token in exclusions:
             continue
-        density = DENSITY_MAPPING.get(letter, 0)
-        if token.isdigit():
-            idx = int(token)
-            if 0 <= idx < num_species:
-                distribution[idx] = density
+        density = DENSITY_MAPPING.get(letter, 0.0)
+        # always map via SPECIES_ORDER
+        if token in SPECIES_ORDER:
+            idx = SPECIES_ORDER.index(token)
+            distribution[idx] = density
         else:
-            if token in SPECIES_ORDER:
-                idx = SPECIES_ORDER.index(token)
-                distribution[idx] = density
-            else:
-                match = re.search(r"\d+", token)
-                if match:
-                    idx = int(match.group())
-                    if 0 <= idx < num_species:
-                        distribution[idx] = density
+            # fallback: extract leading digits + optional letter suffix,
+            # then re‐try mapping
+            m = re.match(r"(\d+)([a-zA-Z]*)", token)
+            if m:
+                cand = m.group(1) + m.group(2)
+                if cand in SPECIES_ORDER:
+                    idx = SPECIES_ORDER.index(cand)
+                    distribution[idx] = density
+                # otherwise we simply skip unknown tokens
     total = distribution.sum()
     if total > 0:
-        distribution = distribution / total
+        distribution /= total
     return distribution
 
 def count_images(folder_path):

@@ -3,41 +3,39 @@ import os
 import time
 import zipfile
 import warnings
-import gc  # For explicit garbage collection
+import gc
 from collections import OrderedDict
-import concurrent.futures
+import argparse
 
 import numpy as np
 import rasterio
 from rasterio.windows import Window
-import rasterio.features
 import geopandas as gpd
 from shapely.geometry import box
 from shapely.prepared import prep
 from PIL import Image
 from tqdm import tqdm
-from rasterio.transform import from_origin, Affine
+from rasterio.transform import from_origin
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 warnings.filterwarnings("ignore", category=UserWarning)
 Image.MAX_IMAGE_PIXELS = None
 
 # --- Configuration ---
-TARGET_CRS = "EPSG:5514"  # Krovak 5514
-ZIP_FOLDER = "/mnt/Gabriel/Ortofoto/"  # Use folder containing ZIP files
-RASTER_FOLDER = None  # Not used when ZIP_FOLDER is provided.
-SHAPE_FILE = "/mnt/Gabriel/Ortofoto/SPT_2023/F_A_SPT_2023.shp"
-OUTPUT_DIR = "/mnt/Gabriel/Ortofoto/SPTDataset512"
-PATCH_SIZE = 512
+TARGET_CRS = "EPSG:5514"
+ZIP_FOLDER         = "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/Orto_test/"
+RASTER_FOLDER      = None  # e.g. "/mnt/Gabriel/Ortofoto/mosaics/out.tif"
+SHAPE_FILE         = "/mnt/Gabriel/Ortofoto/SPT_2023/F_A_SPT_2023.shp"
+OUTPUT_DIR         = "/media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/Orto_test_patches_256"
+PATCH_SIZE = 256
 OVERLAP_FACTOR = 0.5
 PATCH_LIMIT = 0
 SAVE_AS_PNG = True
 NODATA = 0
-# Lower the cache size to reduce memory footprint.
 MAX_ZIP_CACHE_SIZE = 2
 EXCLUSION_CHARS = set()
 EXCLUDED_SUBSTRINGS = []
 
-# Global patch count cache.
 patch_counts = {}
 
 def get_cached_folder_patch_count(folder):
@@ -55,7 +53,6 @@ def update_patch_count(folder, count):
     patch_counts[folder] = patch_counts.get(folder, 0) + count
 
 class ZipImageCache:
-    """Bounded LRU cache for loaded ZIP images."""
     def __init__(self, max_size=MAX_ZIP_CACHE_SIZE):
         self.cache = OrderedDict()
         self.max_size = max_size
@@ -63,7 +60,7 @@ class ZipImageCache:
     def get_image(self, zip_path, zip_info):
         if zip_path in self.cache:
             img = self.cache.pop(zip_path)
-            self.cache[zip_path] = img  # Mark as recently used.
+            self.cache[zip_path] = img
             return img
         try:
             with zipfile.ZipFile(zip_path, "r") as zf:
@@ -79,9 +76,6 @@ class ZipImageCache:
             raise
 
 class PatchGenerator:
-    """Generates patches from an image array given a polygon geometry.
-       No normalization is applied.
-    """
     def __init__(self, patch_size, overlap, nodata, save_as_png, patch_limit):
         self.patch_size = patch_size
         self.overlap = overlap
@@ -121,8 +115,6 @@ class PatchGenerator:
     def generate_patches_sliding_window(self, img_array, affine, polygon, out_dir, poly_idx, image_id=None):
         patches_created = 0
         img_h, img_w = img_array.shape[1:3]
-
-        # Convert polygon bounds to pixel coordinates.
         inv_affine = ~affine
         (px_min, py_min) = inv_affine * (polygon.bounds[0], polygon.bounds[1])
         (px_max, py_max) = inv_affine * (polygon.bounds[2], polygon.bounds[3])
@@ -130,7 +122,6 @@ class PatchGenerator:
         row_max = int(np.ceil(max(py_min, py_max)))
         col_min = int(np.floor(min(px_min, px_max)))
         col_max = int(np.ceil(max(px_min, px_max)))
-        # Constrain to image bounds.
         row_min = max(0, row_min)
         col_min = max(0, col_min)
         row_max = min(img_h - self.patch_size, row_max)
@@ -144,7 +135,12 @@ class PatchGenerator:
                 (mx1, my1) = affine * (c, r)
                 (mx2, my2) = affine * (c + self.patch_size, r + self.patch_size)
                 candidate_box = box(min(mx1, mx2), min(my1, my2), max(mx1, mx2), max(my1, my2))
-                if not prepared_poly.contains(candidate_box):
+
+                if not prepared_poly.intersects(candidate_box):
+                    continue
+
+                intersection_area = candidate_box.intersection(polygon).area
+                if intersection_area / candidate_box.area < 0.5:
                     continue
 
                 patch = img_array[:, r:r+self.patch_size, c:c+self.patch_size]
@@ -153,10 +149,7 @@ class PatchGenerator:
 
                 saved = self.save_patch(patch, poly_idx, r, c, out_dir, affine)
                 patches_created += saved
-                if self.patch_limit != 0 and (get_cached_folder_patch_count(out_dir) + patches_created >= self.patch_limit):
-                    print(f"[INFO] Folder {out_dir} reached patch limit ({self.patch_limit}).")
-                    return patches_created
-        # Explicitly free memory used by img_array if possible.
+
         del img_array
         gc.collect()
         return patches_created
@@ -213,23 +206,19 @@ def prefilter_polygons(gdf, infos):
     return gdf
 
 def process_polygon(poly_idx, poly, infos, patch_gen, cache):
-    """Process a single polygon, generating patches from all intersecting imagery."""
-    poly_patches = 0
     spt_value = getattr(poly, "SPT", None)
     if not spt_value or (isinstance(spt_value, str) and not spt_value.strip()):
-        print(f"[INFO] Polygon {poly_idx} rejected: Empty SPT value.")
         return 0
     if any(ch in spt_value for ch in EXCLUSION_CHARS) or any(substr in spt_value for substr in EXCLUDED_SUBSTRINGS):
-        print(f"[INFO] Polygon {poly_idx} rejected: SPT value '{spt_value}' hit exclusion filter.")
         return 0
     if not poly.geometry or poly.geometry.is_empty:
-        print(f"[INFO] Polygon {poly_idx} rejected: Invalid geometry.")
         return 0
 
-    poly_bounds = poly.geometry.bounds
-    relevant_infos = [info for info in infos if box(*info["bbox"].bounds).intersects(box(*poly_bounds))]
+    relevant_infos = [
+        info for info in infos
+        if box(*info["bbox"].bounds).intersects(box(*poly.geometry.bounds))
+    ]
     if not relevant_infos:
-        print(f"[INFO] Polygon {poly_idx} rejected: No intersecting imagery.")
         return 0
 
     out_folder = os.path.join(OUTPUT_DIR, str(spt_value))
@@ -237,6 +226,7 @@ def process_polygon(poly_idx, poly, infos, patch_gen, cache):
     if out_folder not in patch_counts:
         patch_counts[out_folder] = 0
 
+    poly_patches = 0
     for info in relevant_infos:
         try:
             if info.get("jpeg_file") is not None:
@@ -244,34 +234,23 @@ def process_polygon(poly_idx, poly, infos, patch_gen, cache):
                 img_arr = np.transpose(img_arr, (2, 0, 1))
                 affine = get_affine_from_world(info["world_params"])
             else:
-                with rasterio.open(info["zip_path"]) as src:
-                    inv_transform = ~src.transform
-                    (px_min, py_min) = inv_transform * (poly.geometry.bounds[0], poly.geometry.bounds[1])
-                    (px_max, py_max) = inv_transform * (poly.geometry.bounds[2], poly.geometry.bounds[3])
-                    row_min = int(max(0, np.floor(min(py_min, py_max))))
-                    row_max = int(min(src.height, np.ceil(max(py_min, py_max))))
-                    col_min = int(max(0, np.floor(min(px_min, px_max))))
-                    col_max = int(min(src.width, np.ceil(max(px_min, px_max))))
-                    if row_max - row_min < PATCH_SIZE:
-                        row_max = min(src.height, row_min + PATCH_SIZE)
-                    if col_max - col_min < PATCH_SIZE:
-                        col_max = min(src.width, col_min + PATCH_SIZE)
-                    window = Window(col_min, row_min, col_max - col_min, row_max - row_min)
-                    img_arr = src.read(window=window)
-                    affine = rasterio.windows.transform(window, src.transform)
+                continue
             patches = patch_gen.generate_patches_sliding_window(
-                img_arr, affine, poly.geometry, out_folder, poly_idx, image_id=info["zip_path"]
+                img_arr, affine, poly.geometry, out_folder, poly_idx
             )
             poly_patches += patches
         except Exception as e:
             print(f"[ERROR] Processing {info['zip_path']} for polygon {poly_idx}: {e}")
             continue
-    # Free polygon geometry memory and trigger garbage collection.
     del poly
     gc.collect()
     return poly_patches
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--index", type=int, help="Polygon index to process (0-based)")
+    args = parser.parse_args()
+
     start_time = time.time()
     print(f"[INFO] Loading shapefile {SHAPE_FILE}...")
     gdf = gpd.read_file(SHAPE_FILE)
@@ -290,40 +269,38 @@ def main():
                 except Exception as e:
                     print(f"[WARN] Skipping zip {fname}: {e}")
                     continue
-    else:
-        raster_path = RASTER_FOLDER
-        try:
-            with rasterio.open(raster_path) as src:
-                affine = src.transform
-                bounds = src.bounds
-                bbox = box(bounds.left, bounds.bottom, bounds.right, bounds.top)
-            infos.append({
-                "zip_path": raster_path,
-                "jpeg_file": None,
-                "world_params": None,
-                "bbox": bbox,
-                "affine": affine
-            })
-        except Exception as e:
-            print(f"[WARN] Skipping raster {raster_path}: {e}")
 
     gdf_filtered = prefilter_polygons(gdf, infos)
-    print(f"[INFO] Processing {len(gdf_filtered)} out of {len(gdf)} polygons after filtering.")
+    total_polygons = len(gdf_filtered)
+    print(f"[INFO] Processing {total_polygons} out of {len(gdf)} polygons after filtering.")
+
+    start_index = args.index if args.index is not None else 0
+    if start_index < 0 or start_index >= total_polygons:
+        print(f"[ERROR] Invalid --index value: {start_index}. Valid range is 0 to {total_polygons-1}.")
+        return
+
+    gdf_filtered = gdf_filtered.iloc[start_index:]
+    remaining = len(gdf_filtered)
+    print(f"[INFO] Starting patch generation from polygon index {start_index}. "
+          f"{remaining} polygons to process.")
 
     cache = ZipImageCache(max_size=MAX_ZIP_CACHE_SIZE)
     patch_gen = PatchGenerator(PATCH_SIZE, OVERLAP_FACTOR, NODATA, SAVE_AS_PNG, PATCH_LIMIT)
 
     total_patches = 0
-    # Limit concurrency to reduce resource usage.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
-        futures = []
-        for poly_idx, poly in enumerate(gdf_filtered.itertuples(), start=1):
+    futures = []
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        for poly_idx, poly in enumerate(gdf_filtered.itertuples(), start=start_index + 1):
             futures.append(executor.submit(process_polygon, poly_idx, poly, infos, patch_gen, cache))
-        for future in concurrent.futures.as_completed(futures):
-            try:
-                total_patches += future.result()
-            except Exception as e:
-                print(f"[ERROR] A polygon task failed: {e}")
+
+        with tqdm(total=remaining, desc="Processing polygons", unit="poly") as pbar:
+            for future in as_completed(futures):
+                try:
+                    total_patches += future.result()
+                except Exception as e:
+                    print(f"[ERROR] A polygon task failed: {e}")
+                pbar.update(1)
+
     print(f"[INFO] Total patches produced: {total_patches}")
     print(f"[INFO] Processing completed in {time.time() - start_time:.2f} seconds.")
 
