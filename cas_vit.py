@@ -139,3 +139,22 @@ class CASViT(nn.Module):
         logits = self.classifier(x)
         return logits
 
+
+def build_cas_vit(
+    input_shape,
+    num_classes: int,
+    variant: str = "CAS-ViT-T",
+    mlp_ratio: float = 4.0,
+    drop_rate: float = 0.1,
+    fine_tune: bool = False,
+    **_
+):
+    """
+    Helper so older training/eval scripts can import build_cas_vit directly.
+    Mirrors the ModelFactory.registered builder.
+    """
+    model = CASViT(input_shape, num_classes, variant, mlp_ratio, drop_rate)
+    if not fine_tune:
+        for p in model.parameters():
+            p.requires_grad = False
+    return model

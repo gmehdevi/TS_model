@@ -1,0 +1,6 @@
+polygon_dataset: /media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/PatchesOrtoNew128
+bbox_dataset: /media/bob/49cebfbd-1ad7-4b47-9f6f-45b353986c07/Orto_patches_256
+sample_count: 24
+patch_size: 256
+output_dir: outputs/bbox_vs_polygon
+class_names_file: configs/class_names.txt

@@ -51,6 +51,9 @@ def split_dataset(source_dir, train_dir, val_dir, test_dir=None, train_ratio=0.7
     for cls in classes:
         cls_path = os.path.join(source_dir, cls)
         images = [f for f in os.listdir(cls_path) if f.split(".")[-1].lower() in image_formats]
+        if not images:
+            logging.warning("Skipping class %s (no images with allowed formats).", cls)
+            continue
         random.shuffle(images)
         if SAMPLE_LIMIT is not None:
             images = images[:SAMPLE_LIMIT]
@@ -59,6 +62,8 @@ def split_dataset(source_dir, train_dir, val_dir, test_dir=None, train_ratio=0.7
         train_images = images[n_val:]
         val_images = images[:n_val]
         for split, split_images in zip((train_dir, val_dir), (train_images, val_images)):
+            if not split_images:
+                continue
             split_cls_path = os.path.join(split, cls)
             os.makedirs(split_cls_path, exist_ok=True)
             for img in split_images:
@@ -67,6 +72,54 @@ def split_dataset(source_dir, train_dir, val_dir, test_dir=None, train_ratio=0.7
                 except Exception as e:
                     logging.warning("Failed to copy image %s: %s", img, str(e))
     logging.info("Dataset split completed.")
+    # Clean up any empty class directories created previously
+    for split_root in filter(None, (train_dir, val_dir, test_dir)):
+        if not os.path.isdir(split_root):
+            continue
+        for cls in os.listdir(split_root):
+            cls_dir = os.path.join(split_root, cls)
+            if not os.path.isdir(cls_dir):
+                continue
+            if not any(os.path.isfile(os.path.join(cls_dir, f)) for f in os.listdir(cls_dir)):
+                shutil.rmtree(cls_dir, ignore_errors=True)
+
+
+def split_contains_data(split_dir, image_formats):
+    if not os.path.isdir(split_dir):
+        return False
+    has_any = False
+    for cls in os.listdir(split_dir):
+        cls_dir = os.path.join(split_dir, cls)
+        if not os.path.isdir(cls_dir):
+            continue
+        files = [
+            f for f in os.listdir(cls_dir)
+            if os.path.splitext(f)[1].lower().lstrip('.') in image_formats
+        ]
+        if not files:
+            return False
+        has_any = True
+    return has_any
+
+
+def ensure_dataset_splits(source_dir, train_dir, val_dir, test_dir, train_ratio,
+                          val_ratio, test_ratio, image_formats):
+    def cleanup():
+        for path in filter(None, (train_dir, val_dir, test_dir)):
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+
+    train_ok = split_contains_data(train_dir, image_formats)
+    val_ok = split_contains_data(val_dir, image_formats)
+    test_ok = True if test_dir is None else split_contains_data(test_dir, image_formats)
+
+    if not (train_ok and val_ok and test_ok):
+        logging.info("Detected malformed or missing split directories. Rebuilding splits...")
+        cleanup()
+        split_dataset(
+            source_dir, train_dir, val_dir, test_dir,
+            train_ratio, val_ratio, test_ratio, image_formats
+        )
 
 def get_model_summary(model):
     total_params = sum(p.numel() for p in model.parameters())
@@ -283,11 +336,12 @@ def main():
     
     image_formats = ["png", "jpg", "jpeg", "tif", "tiff"]
 
-    early_stopping = config["TRAINING"].getboolean("use_early_stopping", True)
-    early_stopping_patience = int(config["TRAINING"].get("early_stopping_patience", 15))
-    early_stopping_monitor = config["TRAINING"].get("early_stopping_monitor", "val_accuracy")
-    early_stopping_mode = config["TRAINING"].get("early_stopping_mode", "max")
-    early_stopping_min_delta = float(config["TRAINING"].get("early_stopping_min_delta", 0.0001))
+    training_cfg = config["TRAINING"] if config.has_section("TRAINING") else config["DEFAULT"]
+    early_stopping = training_cfg.getboolean("use_early_stopping", True)
+    early_stopping_patience = int(training_cfg.get("early_stopping_patience", 15))
+    early_stopping_monitor = training_cfg.get("early_stopping_monitor", "val_accuracy")
+    early_stopping_mode = training_cfg.get("early_stopping_mode", "max")
+    early_stopping_min_delta = float(training_cfg.get("early_stopping_min_delta", 0.0001))
     if early_stopping_monitor in ["val_accuracy", "val_acc"]:
         if early_stopping_mode != "max":
             logging.warning("Monitoring %s; switching early_stopping_mode to 'max'.", early_stopping_monitor)
@@ -297,8 +351,10 @@ def main():
     train_dir = os.path.join(data_dir, "train")
     val_dir = os.path.join(data_dir, "validation")
     test_dir_path = os.path.join(data_dir, "test") if args.test else None
-    if not (os.path.exists(train_dir) and os.path.exists(val_dir)) or (args.test and not os.path.exists(test_dir_path)):
-        split_dataset(data_dir, train_dir, val_dir, test_dir_path, train_ratio, val_ratio, test_ratio, image_formats)
+    ensure_dataset_splits(
+        data_dir, train_dir, val_dir, test_dir_path,
+        train_ratio, val_ratio, test_ratio, image_formats
+    )
 
     train_dataset = datasets.ImageFolder(train_dir)
     
